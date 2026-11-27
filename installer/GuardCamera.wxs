@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="GuardCamera"
+           Manufacturer="Zeynalov U. R. o."
+           Version="$(var.ProductVersion)"
+           UpgradeCode="307F7E2E-58C1-485F-A139-77FB6284CD21"
+           Scope="perUser">
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of GuardCamera is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Icon Id="GuardCameraIcon" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="GuardCameraIcon" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="UserProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="GuardCamera">
+          <Component Id="GuardCameraClient" Guid="5D3F5CCA-78A4-46E8-B794-AA6F55769C0D">
+            <File Id="GuardCameraExe" Source="$(var.BuildDirectory)\GuardCamera.exe" />
+            <File Id="VideoLogConfiguration" Source="$(var.BuildDirectory)\log4cxx.properties" />
+            <File Id="ProjectLicense" Name="LICENSE.txt" Source="$(var.LicensePath)" />
+            <Shortcut Id="GuardCameraStartShortcut" Directory="ProgramMenuFolder" Name="GuardCamera"
+                      Target="[#GuardCameraExe]" WorkingDirectory="INSTALLFOLDER"
+                      Description="GuardCamera for Windows" Icon="GuardCameraIcon" />
+            <RegistryValue Root="HKCU" Key="Software\GuardCamera\Installation" Name="InstallFolder"
+                           Value="[INSTALLFOLDER]" Type="string" KeyPath="yes" />
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <Feature Id="GuardCameraFeature" Title="GuardCamera" Level="1">
+      <ComponentRef Id="GuardCameraClient" />
+    </Feature>
+  </Package>
+</Wix>
