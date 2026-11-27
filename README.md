@@ -1,5 +1,7 @@
 # GuardCamera
 
+<img src="assets/GuardCamera.png" alt="Иконка GuardCamera" width="80" height="80">
+
 [![Скачать GuardCamera для Windows](https://img.shields.io/badge/Windows-%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%20GuardCamera-207a4f?style=for-the-badge)](https://github.com/dumuzeyn/GuardCamera/releases/latest/download/GuardCamera-Setup.msi)
 [![English README](https://img.shields.io/badge/README-English-355d9b?style=for-the-badge)](#english)
 
@@ -44,6 +46,8 @@ GuardCamera разрабатывается как некоммерческий �
 ---
 
 ## English
+
+<img src="assets/GuardCamera.png" alt="GuardCamera app icon" width="80" height="80">
 
 [![Download GuardCamera for Windows](https://img.shields.io/badge/Windows-Download_GuardCamera-207a4f?style=for-the-badge)](https://github.com/dumuzeyn/GuardCamera/releases/latest/download/GuardCamera-Setup.msi)
 [![Русский README](https://img.shields.io/badge/README-Russian-355d9b?style=for-the-badge)](#guardcamera)
