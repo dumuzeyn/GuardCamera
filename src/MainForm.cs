@@ -324,7 +324,7 @@ namespace VisionDesk {
                     singleStarted=Stopwatch.GetTimestamp();videoTimeout.Start();
                     SetStatus(range==null?"Подготовка подключения…":"Архив "+range.Caption+" · подключение…");
                     var warmup=engine.Probe(sdkPath.Text,cloud.Host,startCancellation.Token);
-                    preparation=cloud.PrepareStream(camera,startCancellation.Token);
+                    preparation=range==null?cloud.PrepareStream(camera,startCancellation.Token):cloud.PrepareArchive(camera,range,startCancellation.Token);
                     await Task.WhenAll(warmup,preparation);context=preparation.Result;
                     startCancellation.Token.ThrowIfCancellationRequested();if(sdk!=engine||selected!=entry)return;
                     LayoutVideo();await engine.Start(sdkPath.Text,context,videoSurface.Handle,camera,key,range==null?(DateTime?)null:range.From,range==null?(DateTime?)null:range.Until,startCancellation.Token);

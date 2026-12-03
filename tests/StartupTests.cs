@@ -53,11 +53,12 @@ namespace VisionDesk {
                 Cas="127.0.0.1",CasPort=9,Stun="127.0.0.1",StunPort=9,Vtm="127.0.0.1",VtmPort=9,
                 Tokens=new[]{"synthetic-token"}
             });};
+            wall.PrepareArchive=delegate(Camera camera,ArchiveRange requestRange,CancellationToken cancel){return wall.Prepare(camera,cancel);};
             wall.CreateEngine=()=>new VideoProcess(Assembly.GetExecutingAssembly().Location,"--fixture-wall-archive",4000);
             Field<TextBox>(form,"sdkPath").Text="unused";
             var cameras=Enumerable.Range(1,3).Select(channel=>new Camera{
                 Serial="SYNTHETIC-ARCHIVE",Name="Camera "+channel,DeviceName="Fixture",Channel=channel,
-                Status=Json.Serializer.DeserializeObject("{\"isEncrypt\":false}")
+                Status=Json.Serializer.DeserializeObject("{\"isEncrypt\":false}"),RecorderUtcOffset=TimeSpan.FromHours(3)
             }).ToArray();
             wall.Tiles[0].Assign(cameras[0],CameraStream.Sub);
             wall.Tiles[1].Assign(cameras[1],CameraStream.Sub);

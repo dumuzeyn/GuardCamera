@@ -1,6 +1,8 @@
 dist/
 research/
 runtime/
+output/
+exports/
 /docs/auth-investigation.md
 /docs/video-investigation.md
 __pycache__/
@@ -19,6 +21,17 @@ __pycache__/
 *.p12
 *.key
 *.log
+*.dmp
+*.part
+*.mp4
+*.mkv
+*.dav
+*.hevc
+*.h264
+*.elementary
+camera-*.source
+*.pts.csv
+*.verify.json
 .env
 .env.*
 *.user

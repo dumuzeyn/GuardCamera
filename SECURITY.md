@@ -16,6 +16,7 @@ This is an early preview, not a security-audited release. Do not deploy it to cu
 - The 0.1.4 NetStream worker receives a per-play token batch, device key and rendering metadata; the account session and password remain outside that worker. The private native ABI is restricted to one checked NetStream SHA-256. This is an interoperability guard, not a vendor authenticity or security certification.
 - No telemetry, analytics, automatic updates, remote deletions, device unbinding, firmware changes or cloud sharing changes. The opt-in 0.2.0 frame publisher has a loopback-only HTTP listener with a random session path; it closes when playback/publication stops.
 - Snapshot export is explicit and creates an unencrypted JPEG in a user-selected location. This is intentionally disclosed in the save dialog.
+- Archive export writes video, frame timestamps and diagnostics to the selected local directory. Archive traces contain the requested time range, channel number, stages and numeric status codes. Exported video files are unencrypted.
 
 ## Limits and release blockers
 
@@ -26,7 +27,7 @@ control. Neither the code nor its verifier is included in diagnostics. From
 0.4.2, when the cloud omits the verifier, the code can be stored and passed to
 the SDK with encryption enabled. A malformed verifier or mismatch still fails.
 
-- The reverse-engineered HTTP adapter is not an official supported API. The user confirmed successful authentication and camera listing for a Russian-region account in 0.1.2. Video interoperability remains unverified. The HTTP adapter uses the legacy MD5 password representation required by that observed API over HTTPS; the hash is a credential equivalent. It is not a design recommendation for a new authentication service.
+- The HTTP adapter uses an undocumented interface. Live video, archive playback and export have been tested with the pinned video component on a compatible setup. Compatibility can vary by recorder or region. The adapter sends the password representation required by the legacy service over HTTPS. This representation is a credential equivalent.
 - The optional third-party SDK can make its own network connections, write logs, have different TLS behavior, and contain vulnerabilities. The HTTP client's restrictions do not cover that native SDK. Its binaries, network behavior and distribution terms need a separate review. Older client libraries are not a production security baseline.
 - DPAPI does not protect against malicious software running as the same Windows user, administrators, or an already compromised computer. DPAPI data can become inaccessible after losing the Windows profile. Keep a portable encrypted backup and protect its passphrase.
 - Cloud data retention, account recovery, region availability, camera firmware and recorder storage remain controlled by the service/device operator. The application cannot guarantee those systems against data loss.

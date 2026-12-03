@@ -21,6 +21,24 @@ namespace VisionDesk {
                 await CheckDeviceKeyRefresh(client,handler,cameras[0],cameras[2],check);
             }
             await CheckPlaybackAuthorization(check);
+            await CheckArchivePreflight(check);
+        }
+        static async Task CheckArchivePreflight(Action<bool,string> check){
+            var handler=new Handler();
+            using(var client=new CloudClient("synthetic-archive-only",handler)){
+                await client.Login("test@example.invalid","synthetic-password-only","","","","",CancellationToken.None);
+                var camera=(await client.Cameras(CancellationToken.None))[0];
+                var range=new ArchiveRange(new DateTime(2024,1,15,9,20,0),new DateTime(2024,1,15,9,23,0));
+                bool rejected=false;
+                try{(await client.PrepareArchive(camera,range,CancellationToken.None)).Clear();}
+                catch(InvalidOperationException){rejected=true;}
+                check(rejected&&handler.RecordRequests==1&&handler.RecordQueryUsesLocalTime&&handler.Tokens==0&&handler.RouteA==0,
+                    "archive preflight uses recorder wall time and never starts a stream outside recorded intervals");
+                handler.RecordOverlaps=true;
+                (await client.PrepareArchive(camera,range,CancellationToken.None)).Clear();
+                check(handler.RecordRequests==2&&handler.Tokens==1&&handler.RouteA==1,
+                    "a recorded archive interval prepares the matching channel and fresh playback authorization");
+            }
         }
         static async Task CheckPlaybackAuthorization(Action<bool,string> check) {
             foreach(bool expired in new[]{false,true}){
@@ -78,9 +96,9 @@ namespace VisionDesk {
             check(error!=null&&error.Reason==reason&&!error.Message.Contains(key),"device key rejection has a safe diagnostic: "+reason);
         }
         sealed class Handler:HttpMessageHandler {
-            internal int Logins,FallbackA,FallbackB,SystemCalls,RouteA,RouteB,Tokens,KeyRefreshes,AuthorizationChecks;
+            internal int Logins,FallbackA,FallbackB,SystemCalls,RouteA,RouteB,Tokens,KeyRefreshes,AuthorizationChecks,RecordRequests;
             internal HttpStatusCode TokenStatus=HttpStatusCode.OK,CatalogueStatus=HttpStatusCode.OK;
-            internal bool RefreshIsReadOnly;
+            internal bool RefreshIsReadOnly,RecordOverlaps,RecordQueryUsesLocalTime;
             internal Dictionary<string,object> FreshStatuses;
             protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token){
                 string path=request.RequestUri.AbsolutePath,json;
@@ -102,6 +120,14 @@ namespace VisionDesk {
                 else if(path.EndsWith("devices/pagelist"))json="{\"meta\":{\"code\":200},\"deviceInfos\":[{\"deviceSerial\":\"TESTA\",\"name\":\"A\",\"casIp\":\"cas.example.invalid\",\"casPort\":8666},{\"deviceSerial\":\"TESTB\",\"name\":\"B\",\"casIp\":\"cas.example.invalid\",\"casPort\":8666}],\"cameraInfos\":[{\"deviceSerial\":\"TESTA\",\"channelNo\":10},{\"deviceSerial\":\"TESTA\",\"channelNo\":2}]}";
                 else if(path.EndsWith("cameras/info")){bool a=request.RequestUri.Query.Contains("TESTA");if(a)FallbackA++;else FallbackB++;json="{\"meta\":{\"code\":200},\"cameraInfos\":[{\"deviceSerial\":\"TESTB\",\"channelNo\":9}]}";}
                 else if(path.EndsWith("system/info")){Interlocked.Increment(ref SystemCalls);await Task.Delay(80,token);json="{\"meta\":{\"code\":200},\"systemConfigInfo\":{\"stun1Addr\":\"stun.example.invalid\",\"stun1Port\":6001}}";}
+                else if(path.EndsWith("streaming/records")){
+                    RecordRequests++;
+                    RecordQueryUsesLocalTime=request.Method==HttpMethod.Get
+                        &&Uri.UnescapeDataString(request.RequestUri.Query)=="?deviceSerial=TESTA&channelNo=2&stopTime=2024-01-15T09:23:00&size=50&startTime=2024-01-15T09:20:00"
+                        &&request.Headers.GetValues("sessionId").Single()=="synthetic-session";
+                    string end=RecordOverlaps?"2024-01-15T10:00:00":"2024-01-15T09:20:00";
+                    json=Json.Serializer.Serialize(new{meta=new{code=200},records=new[]{new{begin="2024-01-15T08:30:00",end=end}}});
+                }
                 else if(path.Contains("/streaming/vtm/")){if(path.Contains("TESTA"))Interlocked.Increment(ref RouteA);else Interlocked.Increment(ref RouteB);json="{\"meta\":{\"code\":200},\"streamServerConfig\":{\"domain\":\"vtm.example.invalid\",\"port\":8555}}";}
                 else if(path.EndsWith("token/get")){
                     Interlocked.Increment(ref Tokens);

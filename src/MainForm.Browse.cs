@@ -41,7 +41,7 @@ namespace VisionDesk {
             layoutMode.Margin=new Padding(0,7,10,0);
             foreach(int count in CameraWall.Modes)layoutMode.Items.Add(count);
             layoutMode.SelectedIndex=0;
-            wall=new CameraWall{Visible=false,FillFrame=true};wall.ResolveKey=ResolvePlaybackKey;wall.Prepare=cloud.PrepareStream;wall.Renew=cloud.PlayTokens;wall.InvalidateRoutes=cloud.InvalidateCameraRoute;video.Controls.Add(wall);
+            wall=new CameraWall{Visible=false,FillFrame=true};wall.ResolveKey=ResolvePlaybackKey;wall.Prepare=cloud.PrepareStream;wall.PrepareArchive=cloud.PrepareArchive;wall.Renew=cloud.PlayTokens;wall.InvalidateRoutes=cloud.InvalidateCameraRoute;video.Controls.Add(wall);
             wall.SelectionChanged+=SelectWallTile;wall.Changed+=QueueWallRefresh;wall.FrameReady+=QueueRememberView;
             wall.OpenSingle+=delegate(CameraTile tile){
                 if(tile.Camera==null)return;

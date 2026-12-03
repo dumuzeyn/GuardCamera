@@ -183,7 +183,7 @@ namespace VisionDesk {
                     if(archiveOpen)ApplyWorkspace();
                     SetStatus("Сохранение архива "+range.Caption+" · подключение…");
                     string key=await ResolvePlaybackKey(camera,GetDeviceKey(camera.Serial),token);
-                    var context=await cloud.PrepareStream(camera,token);
+                    var context=await cloud.PrepareArchive(camera,range,token);
                     try{
                         await engine.Start(directory,context,renderTarget.Handle,camera,key,range.From,range.Until,token,temporaryFile,encoder);
                     }finally{context.Clear();}

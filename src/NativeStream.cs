@@ -27,6 +27,9 @@ namespace VisionDesk {
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]delegate int CaptureFn(int session,string path);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]delegate void DisplayFn(int session,IntPtr data,int size,int width,int height,int stamp,int type,IntPtr user);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]delegate int DisplayHandlerFn(int session,DisplayFn callback,IntPtr user);
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]delegate void DataFn(int session,IntPtr user,int type,IntPtr data,int size);
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]delegate int DataHandlerFn(int session,DataFn callback,IntPtr user);
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]delegate int SaveFn(int session,[MarshalAs(UnmanagedType.LPUTF8Str)]string path,int format);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]delegate int BufferFn(int frames);
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]delegate int SizeFn(int session,out int width,out int height);
         IntPtr module,cookie;
@@ -39,11 +42,14 @@ namespace VisionDesk {
         MessageFn callback;
         TokensFn tokenCallback;
         DisplayFn displayCallback;
+        DataFn dataCallback;
         DisplayHandlerFn setDisplay;
         SizeFn getPictureSize;
         internal Action<int,int> PictureSize;
         internal Action FirstFrame;
         internal Action<IntPtr,int,int,int,int> Frame;
+        internal Action<int> FrameTimestamp;
+        internal Action<IntPtr,int,int,int,int,int> ArchiveFrame;
         int pictureWidth,pictureHeight;
         bool hasFrame;
         string[] tokens;
@@ -73,7 +79,10 @@ namespace VisionDesk {
             setDisplay=Bind<DisplayHandlerFn>("NS_SetDisplayCallBack");
             getPictureSize=Bind<SizeFn>("NS_GetPictureSize");
             displayCallback=delegate(int id,IntPtr data,int size,int width,int height,int stamp,int type,IntPtr user){try{
+                var timestamp=FrameTimestamp;
+                if(timestamp!=null&&data!=IntPtr.Zero&&size>0&&width>0&&height>0)timestamp(stamp);
                 ObserveDisplay(data,size,width,height,type);
+                var archiveFrame=ArchiveFrame;if(archiveFrame!=null)archiveFrame(data,size,width,height,type,stamp);
             }catch{/* Never unwind a managed error into the renderer. */}};
             Progress("Инициализация NetStream");Check("initialize",Bind<InitFn>("NS_InitLib")(Path.GetDirectoryName(file)));initialized=true;
             // A short display queue reduces preview latency; never drop source frames.
@@ -144,13 +153,29 @@ namespace VisionDesk {
             Progress("Создание сессии NetStream");session=alloc();if(session<0)throw new VideoException("ns-allocate",lastError(),session);
             bool archive=from.HasValue;
             Progress(archive?"Запрос архива":"Запрос потока с токеном просмотра");
-            int result=play(session,window,feature,archive?1:0,device,server,ArchiveRange.NativeTime(from),ArchiveRange.NativeTime(until),-1);
+            int result=play(session,window,feature,archive?1:0,device,server,ArchiveRange.NativeUtcTime(from),ArchiveRange.NativeUtcTime(until),-1);
             if(archive)Progress(result==0
                 ?"Ожидание кадров архива (NS_Play_V17 вернул 0)"
                 :"Чтение ошибки архива (NS_Play_V17 вернул "+result.ToString(CultureInfo.InvariantCulture)+")");
             Check(archive?"archive":"play",result);
         }
+        internal void Download(string feature,string device,string server,ArchiveRange utc,Action<IntPtr,int,int> receive){
+            Progress("Создание сессии выгрузки");
+            session=alloc();
+            if(session<0)throw new VideoException("ns-allocate",lastError(),session);
+            dataCallback=delegate(int id,IntPtr user,int type,IntPtr data,int size){
+                try{if(data!=IntPtr.Zero&&size>0)receive(data,size,type);}
+                catch{/* Never unwind across a native callback. */}
+            };
+            Check("download-callback",Bind<DataHandlerFn>("NS_SetDataCallBack")(session,dataCallback,IntPtr.Zero));
+            Progress("Запрос выгрузки архива");
+            int result=play(session,IntPtr.Zero,feature,3,PrepareDeviceMetadata(device),server,
+                ArchiveRange.NativeUtcTime(utc.From),ArchiveRange.NativeUtcTime(utc.Until),3);
+            Check("archive-download",result);
+        }
         public void Sound(bool enabled){Check("sound",enabled?soundOn(session):soundOff(session));}
+        internal void StartSave(string path){Check("archive-save-start",Bind<SaveFn>("NS_StartSave")(session,path,0));}
+        internal void StopSave(){Check("archive-save-stop",Bind<SessionFn>("NS_StopSave")(session));}
         public void Capture(string path){Check("capture",capture(session,path));}
         public void Ptz(string serial,int channel,int command,bool start){throw new NotSupportedException("PTZ нового видеоадаптера ещё не проверен.");}
         public void Dispose(){try{if(session>=0){stop(session);free(session);session=-1;}if(initialized)fini();}finally{initialized=false;if(tokens!=null)Array.Clear(tokens,0,tokens.Length);if(module!=IntPtr.Zero){FreeLibrary(module);module=IntPtr.Zero;}if(cookie!=IntPtr.Zero){RemoveDllDirectory(cookie);cookie=IntPtr.Zero;}}}

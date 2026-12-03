@@ -18,6 +18,7 @@ namespace VisionDesk {
         internal readonly SemaphoreSlim SetupSlots=new SemaphoreSlim(2,2);
         internal Func<Camera,string,CancellationToken,Task<string>> ResolveKey;
         internal Func<Camera,CancellationToken,Task<StreamContext>> Prepare;
+        internal Func<Camera,ArchiveRange,CancellationToken,Task<StreamContext>> PrepareArchive;
         internal Func<int,CancellationToken,Task<string[]>> Renew;
         internal Action<Camera> InvalidateRoutes;
         internal Func<VideoProcess> CreateEngine=()=>new VideoProcess();
@@ -174,7 +175,11 @@ namespace VisionDesk {
                 engine.FrameError+=delegate(string error){Dispatch(delegate{if(Engine==engine){Diagnostic=error;Notify();}});};
                 var camera=Camera.ForStream(from.HasValue?CameraStream.Main:Stream);
                 using(var setup=CancellationTokenSource.CreateLinkedTokenSource(token)){
-                    setup.CancelAfter(15000);preparation=owner.Prepare(camera,setup.Token);var probe=engine.Probe(directory,"",setup.Token);await Task.WhenAll(preparation,probe);context=preparation.Result;
+                    setup.CancelAfter(15000);
+                    preparation=from.HasValue&&owner.PrepareArchive!=null
+                        ?owner.PrepareArchive(camera,new ArchiveRange(from.Value,until.Value),setup.Token)
+                        :owner.Prepare(camera,setup.Token);
+                    var probe=engine.Probe(directory,"",setup.Token);await Task.WhenAll(preparation,probe);context=preparation.Result;
                     setup.Token.ThrowIfCancellationRequested();
                 }
                 token.ThrowIfCancellationRequested();if(Engine!=engine)return;

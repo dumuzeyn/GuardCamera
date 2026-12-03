@@ -32,7 +32,8 @@ namespace VisionDesk {
                 string line;while((line=Console.ReadLine())!=null){var request=Json.Serializer.DeserializeObject(line);int id=Json.Int(request,"id");if(Json.Text(request,"op")=="start"){
                     if(args.Contains("--fixture-wall-archive")){
                         var input=Json.Get(request,"args");
-                        if(Json.Text(input,"from")!="2024-01-15T09:20:00"||Json.Text(input,"until")!="2024-01-15T09:23:00"){
+                        if(Json.Text(input,"from")!="2024-01-15T09:20:00"||Json.Text(input,"until")!="2024-01-15T09:23:00"
+                            ||Json.Text(input,"fromUtc")!="2024-01-15T06:20:00"||Json.Text(input,"untilUtc")!="2024-01-15T06:23:00"){
                             Console.WriteLine(Json.Serializer.Serialize(new{id=id,error="Wrong archive interval"}));continue;
                         }
                     }

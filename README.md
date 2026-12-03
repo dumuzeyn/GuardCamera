@@ -2,7 +2,7 @@
 
 <img src="assets/GuardCamera.png" alt="Иконка GuardCamera" width="80" height="80">
 
-[![Скачать GuardCamera для Windows](https://img.shields.io/badge/Windows-%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%20GuardCamera-207a4f?style=for-the-badge)](https://github.com/dumuzeyn/GuardCamera/releases/latest/download/GuardCamera-Setup.msi)
+[![Скачать последнюю версию GuardCamera для Windows](https://img.shields.io/badge/Windows-%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%20GuardCamera-207a4f?style=for-the-badge)](https://github.com/dumuzeyn/GuardCamera/releases/latest/download/GuardCamera-Setup.msi)
 [![English README](https://img.shields.io/badge/README-English-355d9b?style=for-the-badge)](#english)
 
 GuardCamera — бесплатный любительский проект с открытым исходным кодом. Он даёт удобный интерфейс Windows для просмотра камер и регистраторов, которые уже доступны в вашем аккаунте мобильного приложения **Guarding Vision**. Связь с Guarding Vision ограничивается технической совместимостью. [Сайт Guarding Vision](https://www.guardingvision.com/) · [Страница мобильного приложения на русском](https://guardingvision.net/ru)
@@ -14,15 +14,18 @@ GuardCamera — бесплатный любительский проект с о
 - Выбор HD или SD, полноэкранный режим, снимки и восстановление потока после некоторых сбоев.
 - Общий код шифрования и отдельный код для каждого регистратора. Отдельный код можно задать правой кнопкой мыши по названию устройства.
 - Запоминание учётных данных по выбору пользователя. Данные хранятся локально в зашифрованном виде. [Как хранится вход](docs/account-storage.md)
-- Выбор времени архива по дневной шкале. Проверка состояния плеера и запуск отдельного канала локальной командой. [Локальное управление](docs/local-control.md)
+- Поиск доступных записей по дневной шкале и воспроизведение выбранного интервала в разделе «Архив».
+- Сохранение выбранной записи через интерфейс в MP4 без звука. Последовательная выгрузка каналов в MKV через локальную команду с проверкой декодирования и сохранением меток видеокомпонента. [Локальные команды и выгрузка](docs/local-control.md)
 
 ## Установка
 
-1. Скачайте MSI по кнопке вверху страницы и запустите установку. GuardCamera появится в меню «Пуск» и в списке установленных приложений Windows.
+1. Скачайте MSI последнего стабильного релиза по кнопке вверху страницы и запустите установку или обновление. GuardCamera появится в меню «Пуск» и в списке установленных приложений Windows.
 2. Откройте GuardCamera, выберите регион своего аккаунта и войдите. Используйте камеры, к которым у вас есть право доступа.
 3. Для воспроизведения требуется совместимый видеокомпонент, установленный отдельно. Если приложение его не нашло, путь можно указать в «Настройках». Используйте компоненты только в пределах предоставленных вам прав.
 
-Требуется Windows с .NET Framework 4.8. Совместимость зависит от модели регистратора, региона, настроек и версии стороннего компонента. Архив и звук поддерживаются экспериментально. Когда видеокомпонент воспроизводит архив, его кадры можно сохранить в MP4 без звука через FFmpeg. Установщик пока без цифровой подписи. [Релизы](https://github.com/dumuzeyn/GuardCamera/releases) · [Раскладки и архив](docs/multiview.md)
+Требуется Windows с .NET Framework 4.8. Совместимость архива зависит от модели регистратора, региона, настроек и версии видеокомпонента. Для сохранения видео нужен FFmpeg. Пакетная выгрузка дополнительно использует Python и FFprobe. Если видеокомпонент отдаёт совместимый кодированный поток, пакетная команда сохраняет его в MKV без перекодирования. Установщик без цифровой подписи. [Релизы](https://github.com/dumuzeyn/GuardCamera/releases) · [Раскладки и архив](docs/multiview.md)
+
+Чтобы найти запись, выберите регистратор и камеру, откройте «Архив», укажите дату и интервал в часах регистратора, затем нажмите «Смотреть». Записи и диагностические файлы выгрузки сохраняются в выбранную локальную папку.
 
 ## Независимость проекта и лицензия
 
@@ -50,7 +53,7 @@ GuardCamera разрабатывается как некоммерческий �
 
 <img src="assets/GuardCamera.png" alt="GuardCamera app icon" width="80" height="80">
 
-[![Download GuardCamera for Windows](https://img.shields.io/badge/Windows-Download_GuardCamera-207a4f?style=for-the-badge)](https://github.com/dumuzeyn/GuardCamera/releases/latest/download/GuardCamera-Setup.msi)
+[![Download the latest GuardCamera for Windows](https://img.shields.io/badge/Windows-Download_GuardCamera-207a4f?style=for-the-badge)](https://github.com/dumuzeyn/GuardCamera/releases/latest/download/GuardCamera-Setup.msi)
 [![Русский README](https://img.shields.io/badge/README-Russian-355d9b?style=for-the-badge)](#guardcamera)
 
 GuardCamera is a free, open-source hobby project. It provides a Windows interface for viewing cameras and recorders that are already accessible from your **Guarding Vision** mobile app account. Its connection to Guarding Vision is technical compatibility. [Guarding Vision website](https://www.guardingvision.com/) · [Mobile app information](https://guardingvision.net/)
@@ -62,15 +65,18 @@ GuardCamera is a free, open-source hobby project. It provides a Windows interfac
 - Switch between HD and SD, view full-screen video, save snapshots, and recover playback after certain interruptions.
 - Set a shared encryption code or a separate code for each recorder. Right-click a recorder's name to set its own code.
 - Opt in to remembering credentials. Saved credentials are encrypted and stored locally. [Credential storage](docs/account-storage.md)
-- Check playback status and start a selected channel with local PowerShell commands. [Local control](docs/local-control.md)
+- Find available recordings on a daily timeline and play a selected time range in the archive view.
+- Save a selected recording as a video-only MP4 from the interface. Use local commands to export channels sequentially to MKV with a decode check and saved video component timestamps. [Local control and export](docs/local-control.md)
 
 ### Installation
 
-1. Download the MSI using the button above and run it. GuardCamera will appear in the Windows Start menu and in the installed apps list.
+1. Download the latest stable MSI using the button above and run it to install or upgrade GuardCamera. The app will appear in the Windows Start menu and in the installed apps list.
 2. Open GuardCamera, choose your account region, and sign in. Use cameras you are authorized to access.
 3. Video playback requires a separately installed compatible video component. If it is not detected, select its location in Settings. Use components only under a license or other authorization that permits your use.
 
-Requires Windows with .NET Framework 4.8. Compatibility depends on the recorder, region, settings, and third-party component version. Archive playback and audio support are experimental. When the video component plays an archive, FFmpeg can save its frames to MP4 without audio. The installer is currently unsigned. [Releases](https://github.com/dumuzeyn/GuardCamera/releases) · [Camera layouts and archives](docs/multiview.md)
+Requires Windows with .NET Framework 4.8. Archive compatibility depends on the recorder, region, settings, and video component version. Exporting video requires FFmpeg. Batch export also uses Python and FFprobe. It remuxes supported encoded streams to MKV without re-encoding. The installer is unsigned. [Releases](https://github.com/dumuzeyn/GuardCamera/releases) · [Camera layouts and archives](docs/multiview.md)
+
+To find a recording, choose a recorder and camera, open the archive view, enter the date and range in the recorder's local time, and select Play. Exported recordings and diagnostic files are saved in the local folder you choose.
 
 ### Independence and licensing
 

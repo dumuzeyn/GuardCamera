@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -33,18 +34,25 @@ namespace VisionDesk {
             if(closing)return new{ok=false,error="closing"};
             string action=Json.Text(request,"action");
             if(action=="status")return LocalControlStatus();
-            if(action!="archive"&&action!="live"&&action!="stop")return new{ok=false,error="unknown_command"};
+            if(action!="archive"&&action!="download"&&action!="live"&&action!="stop")return new{ok=false,error="unknown_command"};
             if(!cloud.IsLoggedIn)return new{ok=false,error="sign_in_required"};
             if(action=="stop"){
                 StopSelectedVideo();
                 return LocalControlStatus();
             }
-            if(busy)return new{ok=false,error="busy"};
+            if(busy||archiveExportCancellation!=null)return new{ok=false,error="busy"};
             ArchiveRange range=null;
-            if(action=="archive"){
+            TimeSpan? recorderOffset=null;
+            if(action=="archive"||action=="download"){
                 try{
                     range=ArchiveRange.ParseWorker(Json.Text(request,"from"),Json.Text(request,"until"));
                     if(range==null||range.From<from.MinDate||range.Until>until.MaxDate)return new{ok=false,error="invalid_range"};
+                    string offset=Json.Text(request,"recorderUtcOffset");
+                    TimeSpan parsedOffset;
+                    if(offset.Length>0){
+                        if(!ArchiveRange.TryParseUtcOffset(offset,out parsedOffset))return new{ok=false,error="invalid_recorder_utc_offset"};
+                        recorderOffset=parsedOffset;
+                    }
                 }catch(ArgumentException){return new{ok=false,error="invalid_range"};}
             }
             string device=Json.Text(request,"device");
@@ -63,6 +71,25 @@ namespace VisionDesk {
                 SelectCamera(matches[0]);
             }
             if(selected==null)return new{ok=false,error="camera_required"};
+            if(action=="download"){
+                string destination=Json.Text(request,"destination");
+                if(destination.Length<4||!Char.IsLetter(destination[0])||destination[1]!=':'||destination[2]!='\\'||!Directory.Exists(destination))
+                    return new{ok=false,error="invalid_destination"};
+                string format=Json.Text(request,"format","encoded");
+                if(format!="encoded"&&format!="source"&&format!="decoded")return new{ok=false,error="invalid_archive_format"};
+                string extension=format=="encoded"?".elementary":format=="decoded"?".decoded.mkv":".source";
+                string target=Path.Combine(destination,"camera-"+selected.Channel.ToString("D2")+extension);
+                if(File.Exists(target))return new{ok=false,error="archive_exists"};
+                var camera=selected.ForStream(CameraStream.Main);
+                if(recorderOffset.HasValue)camera.RecorderUtcOffset=recorderOffset;
+                StopSelectedVideo();
+                exportPending=DownloadLocalArchive(camera,range,target,format);
+                return new{ok=true,accepted=true};
+            }
+            if(recorderOffset.HasValue){
+                foreach(var camera in cameraItems.Where(camera=>camera.Serial==selected.Serial))camera.RecorderUtcOffset=recorderOffset;
+                selected.RecorderUtcOffset=recorderOffset;
+            }
             autoPlayDelay.Stop();
             tabs.SelectedIndex=2;
             diagnostic="";
@@ -84,6 +111,7 @@ namespace VisionDesk {
                 ok=true, version=AppInfo.Version, loggedIn=cloud.IsLoggedIn, busy=busy,
                 cameraCount=cameraItems.Count, channel=selected==null?(int?)null:selected.Channel,
                 mode=activeArchive==null?"live":"archive", playing=CurrentPlaying, starting=CurrentStarting,
+                download=localDownloadState,
                 exitCode=ReadDiagnosticNumber(details,@"\bexit: ([A-Fa-f0-9]{8})(?: \||$)"),
                 sdkCode=ReadDiagnosticNumber(details,@"\bsdk code: (\d{1,9})(?: \||$)")
             };

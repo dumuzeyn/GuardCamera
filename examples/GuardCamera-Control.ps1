@@ -1,9 +1,12 @@
 param(
-    [ValidateSet('status','live','archive','stop')][string]$Action='status',
+    [ValidateSet('status','live','archive','download','stop')][string]$Action='status',
     [string]$Device,
     [int]$Channel,
     [string]$From,
-    [string]$Until
+    [string]$Until,
+    [string]$RecorderUtcOffset,
+    [string]$Destination,
+    [ValidateSet('encoded','source','decoded')][string]$Format='encoded'
 )
 
 $ErrorActionPreference='Stop'
@@ -13,11 +16,19 @@ if ($PSBoundParameters.ContainsKey('Device') -or $PSBoundParameters.ContainsKey(
     $request.device=$Device
     $request.channel=$Channel
 }
-if ($Action -eq 'archive') {
-    $format="yyyy-MM-dd'T'HH:mm:ss"
+if ($Action -eq 'archive' -or $Action -eq 'download') {
+    $timeFormat="yyyy-MM-dd'T'HH:mm:ss"
     $culture=[Globalization.CultureInfo]::InvariantCulture
-    $request.from=[datetime]::ParseExact($From,$format,$culture).ToString($format,$culture)
-    $request.until=[datetime]::ParseExact($Until,$format,$culture).ToString($format,$culture)
+    $request.from=[datetime]::ParseExact($From,$timeFormat,$culture).ToString($timeFormat,$culture)
+    $request.until=[datetime]::ParseExact($Until,$timeFormat,$culture).ToString($timeFormat,$culture)
+    if ($PSBoundParameters.ContainsKey('RecorderUtcOffset')) {
+        $request.recorderUtcOffset=$RecorderUtcOffset
+    }
+}
+if ($Action -eq 'download') {
+    if ([string]::IsNullOrWhiteSpace($Destination)) { throw 'Specify a local output directory with -Destination.' }
+    $request.destination=(Get-Item -LiteralPath $Destination).FullName
+    $request.format=$Format
 }
 
 function Read-ExactBytes([IO.Stream]$Stream,[int]$Count) {

@@ -19,6 +19,8 @@
             <File Id="GuardCameraExe" Source="$(var.BuildDirectory)\GuardCamera.exe" />
             <File Id="VideoLogConfiguration" Source="$(var.BuildDirectory)\log4cxx.properties" />
             <File Id="LocalControlScript" Source="$(var.BuildDirectory)\GuardCamera-Control.ps1" />
+            <File Id="ArchiveBatchScript" Source="$(var.BuildDirectory)\Export-GuardCameraArchive.ps1" />
+            <File Id="ArchiveMuxScript" Source="$(var.BuildDirectory)\Mux-GuardCameraArchive.py" />
             <File Id="ProjectLicense" Name="LICENSE.txt" Source="$(var.LicensePath)" />
             <Shortcut Id="GuardCameraStartShortcut" Directory="ProgramMenuFolder" Name="GuardCamera"
                       Target="[#GuardCameraExe]" WorkingDirectory="INSTALLFOLDER"

@@ -20,6 +20,7 @@ namespace VisionDesk {
         public int Channel;
         public CameraStream StreamType=CameraStream.Main;
         internal object Device, Connection, Status;
+        internal TimeSpan? RecorderUtcOffset;
         internal string StreamBizUrl="";
         internal Camera ForStream(CameraStream stream){
             var copy=(Camera)MemberwiseClone();
@@ -415,7 +416,23 @@ namespace VisionDesk {
             }
             throw new InvalidDataException("Облако вернуло неполный список записей.");
         }
+        internal async Task<StreamContext> PrepareArchive(Camera camera,ArchiveRange range,CancellationToken cancel){
+            return await PrepareArchive(camera,range,cancel,null);
+        }
+        internal async Task<StreamContext> PrepareArchive(Camera camera,ArchiveRange range,CancellationToken cancel,Action<string> trace){
+            if(trace!=null)trace("catalogue.request");
+            var recordings=await ArchiveRecordings(camera,range,cancel);
+            if(trace!=null){
+                trace("catalogue.accepted intervals="+recordings.Count);
+                foreach(var item in recordings)trace("catalogue.interval "+ArchiveRange.WorkerTime(item.Begin)+" "+ArchiveRange.WorkerTime(item.End));
+            }
+            if(recordings.Count==0)throw new InvalidOperationException("Облако не нашло архивных записей в выбранном интервале.");
+            return await PrepareStream(camera,cancel,trace);
+        }
         public async Task<StreamContext> PrepareStream(Camera camera,CancellationToken cancel) {
+            return await PrepareStream(camera,cancel,null);
+        }
+        async Task<StreamContext> PrepareStream(Camera camera,CancellationToken cancel,Action<string> trace) {
             if(!IsLoggedIn)throw new InvalidOperationException("Сначала войдите в облачный аккаунт.");
             if(camera==null||String.IsNullOrEmpty(UserId))throw new InvalidOperationException("В данных входа отсутствует идентификатор пользователя для просмотра.");
             string cas=StreamContext.Address(Json.Text(camera.Device,"casIp"));int port=Json.Int(camera.Device,"casPort");
@@ -433,14 +450,18 @@ namespace VisionDesk {
             var context=new StreamContext {FeatureCode=featureCode,UserId=UserId,Cas=cas,CasPort=port,Stun=StreamContext.Address(Json.Text(system,"stun1Addr")),StunPort=Json.Int(system,"stun1Port")};
             string routeKey=camera.Serial+":"+camera.Channel;RouteCache cached;
             lock(routeGate){routes.TryGetValue(routeKey,out cached);}
-            if(cached!=null&&cached.Expires>DateTime.UtcNow){context.Vtm=cached.Address;context.VtmPort=cached.Port;}
+            if(cached!=null&&cached.Expires>DateTime.UtcNow){context.Vtm=cached.Address;context.VtmPort=cached.Port;if(trace!=null)trace("route.cached");}
             else {
+                if(trace!=null)trace("route.request");
                 var route=Parse(await Send(HttpMethod.Get,"v3/streaming/vtm/"+Uri.EscapeDataString(camera.Serial)+"/"+camera.Channel,null,true,cancel));Check(route);
                 if(SessionId!=session)throw new OperationCanceledException();
                 context.SetVtm(Json.Get(route,"streamServerConfig"));
                 lock(routeGate){routes[routeKey]=new RouteCache{Address=context.Vtm,Port=context.VtmPort,Expires=DateTime.UtcNow.AddSeconds(30)};}
+                if(trace!=null)trace("route.accepted");
             }
+            if(trace!=null)trace("play-authorization.request");
             context.Tokens=await PlayTokens(10,cancel);
+            if(trace!=null)trace("play-authorization.accepted");
             return context;
         }
         public async Task<string[]> PlayTokens(int count,CancellationToken cancel) {

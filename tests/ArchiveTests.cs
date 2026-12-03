@@ -17,9 +17,12 @@ namespace VisionDesk {
             try{
                 Thread.CurrentThread.CurrentCulture=CultureInfo.GetCultureInfo("ar-SA");
                 var parsed=ArchiveRange.ParseWorker(ArchiveRange.WorkerTime(range.From),ArchiveRange.WorkerTime(range.Until));
-                assert(parsed.From==range.From&&parsed.Until==range.Until&&ArchiveRange.NativeTime(range.From)=="2024-01-15 09:20:29",
+                assert(parsed.From==range.From&&parsed.Until==range.Until&&ArchiveRange.NativeUtcTime(range.From)=="20240115T092029Z",
                     "archive requests preserve the same date in a different Windows locale");
             }finally{Thread.CurrentThread.CurrentCulture=culture;}
+            var transport=range.ToTransportUtc(new Camera{RecorderUtcOffset=TimeSpan.FromHours(3)});
+            assert(ArchiveRange.NativeUtcTime(transport.From)=="20240115T062029Z"&&transport.Until-transport.From==range.Until-range.From,
+                "the recording's explicit offset produces compact UTC without using the computer time zone");
             assert(ArchiveRange.ParseWorker("","")==null,"only two empty endpoints request live video");
             Reject(delegate{ArchiveRange.ParseWorker("2024-01-15T09:20:00","");},assert,"a partial archive range never opens live video");
             Reject(delegate{ArchiveRange.FromPicker(until,from);},assert,"archive rejects reversed ranges");
@@ -37,6 +40,7 @@ namespace VisionDesk {
             var exit=VideoProcess.ExitDescription(unchecked((int)0xC0000417),"Запрос архива");
             assert(exit.Contains("C0000417")&&exit.Contains("Запрос архива"),"native archive crash reports its stage and Windows code");
             TestClipWriter(assert);
+            TestDecodedArchive(assert);
         }
         static void Reject(Action operation,Action<bool,string> assert,string name){
             try{operation();}
@@ -60,6 +64,28 @@ namespace VisionDesk {
                 }
                 byte[] file=File.ReadAllBytes(path);
                 assert(file.Length>512&&Encoding.ASCII.GetString(file,4,4)=="ftyp","FFmpeg saves synthetic archive frames to MP4");
+            }finally{Marshal.FreeHGlobal(frame);File.Delete(path);}
+        }
+        static void TestDecodedArchive(Action<bool,string> assert){
+            string encoder=ArchiveClipWriter.FindEncoder();
+            if(encoder.Length==0)return;
+            string path=Path.Combine(Path.GetTempPath(),"GuardCamera-decoded-"+Guid.NewGuid().ToString("N")+".mkv");
+            const int width=64,height=48,type=3;
+            var pixels=new byte[FrameConverter.RequiredBytes(width,height,type)];
+            IntPtr frame=Marshal.AllocHGlobal(pixels.Length);
+            try{
+                for(int i=0;i<pixels.Length;i++)pixels[i]=(byte)(i<width*height?80:128);
+                Marshal.Copy(pixels,0,frame,pixels.Length);
+                using(var writer=new ArchiveDecodedWriter(encoder,path)){
+                    for(int i=0;i<36;i++){
+                        writer.Offer(frame,pixels.Length,width,height,type,i*1000/15);
+                        Thread.Sleep(5);
+                    }
+                    writer.Finish();
+                }
+                byte[] result=File.ReadAllBytes(path);
+                assert(result.Length>512&&result[0]==0x1A&&result[1]==0x45&&result[2]==0xDF&&result[3]==0xA3,
+                    "the decoded archive fallback writes Matroska using the source frame cadence");
             }finally{Marshal.FreeHGlobal(frame);File.Delete(path);}
         }
     }

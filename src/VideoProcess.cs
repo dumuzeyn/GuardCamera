@@ -38,6 +38,9 @@ namespace VisionDesk {
         public event Action<int,int> PictureSize;
         public event Action FirstFrame;
         public event Action<string> FrameError;
+        internal int LastFrameErrorCode {get;private set;}
+        internal event Action<uint,uint> NativeReport;
+        internal event Action<int,int> FirstPacket;
         public string LastStage {get;private set;}
         public string LastNativeReport {get;private set;}
         public int? LastExitCode {get;private set;}
@@ -79,10 +82,18 @@ namespace VisionDesk {
                     if(Json.Text(response,"kind")=="token-request") {QueueTokens(response);continue;}
                     if(Json.Text(response,"kind")=="frame-pulse"){ObserveFrameActivity();continue;}
                     if(Json.Text(response,"kind")=="first-frame"){ObserveFrameActivity();var handler=FirstFrame;if(handler!=null)handler();continue;}
+                    if(Json.Text(response,"kind")=="first-packet"){ObserveFrameActivity();var handler=FirstPacket;if(handler!=null)handler(Json.Int(response,"type"),Json.Int(response,"bytes"));continue;}
                     if(Json.Text(response,"kind")=="picture-size"){var handler=PictureSize;if(handler!=null)handler(Json.Int(response,"width"),Json.Int(response,"height"));continue;}
-                    if(Json.Text(response,"kind")=="frame-error"){var handler=FrameError;if(handler!=null)handler(Json.Text(response,"message","Не удалось подключить выдачу кадров. Код SDK: "+Json.Int(response,"code")));continue;}
+                    if(Json.Text(response,"kind")=="frame-error"){
+                        LastFrameErrorCode=Json.Int(response,"code");
+                        var handler=FrameError;if(handler!=null)handler(Json.Text(response,"message","Не удалось подключить выдачу кадров. Код SDK: "+LastFrameErrorCode));continue;
+                    }
                     if(Json.Text(response,"kind")=="stage") {LastStage=Json.Text(response,"name");var handler=Stage;if(handler!=null)handler(LastStage);continue;}
-                    if(Json.Text(response,"kind")=="native-report"){LastNativeReport="type: "+Json.Int(response,"type")+", code: "+Json.Int(response,"code");continue;}
+                    if(Json.Text(response,"kind")=="native-report"){
+                        uint type=unchecked((uint)Json.Int(response,"type")),code=unchecked((uint)Json.Int(response,"code"));
+                        LastNativeReport="type: "+type+", code: "+code;
+                        var report=NativeReport;if(report!=null)report(type,code);continue;
+                    }
                     if(Json.Text(response,"kind")=="event") {var handler=Message;if(handler!=null)handler((uint)Json.Int(response,"type"),(uint)Json.Int(response,"code"));continue;}
                     int id=Json.Int(response,"id");TaskCompletionSource<object> completion;
                     lock(gate){if(!replies.TryGetValue(id,out completion))continue;replies.Remove(id);}
@@ -172,9 +183,22 @@ namespace VisionDesk {
         }
         public Task Probe(string directory,string host,CancellationToken cancel) {return Request("probe",new Dictionary<string,object>{{"directory",directory},{"host",host}},cancel);}
         public Task Start(string directory,StreamContext context,IntPtr window,Camera camera,string key,DateTime? from,DateTime? until,CancellationToken cancel,string clipPath=null,string encoder=null) {
+            return StartStream(directory,context,window,camera,key,from,until,cancel,clipPath,encoder,null);
+        }
+        internal Task DownloadArchive(string directory,StreamContext context,Camera camera,string key,ArchiveRange range,string rawPath,CancellationToken cancel){
+            return StartStream(directory,context,IntPtr.Zero,camera,key,range.From,range.Until,cancel,null,null,rawPath);
+        }
+        internal Task RecordArchive(string directory,StreamContext context,IntPtr window,Camera camera,string key,ArchiveRange range,string path,bool decoded,CancellationToken cancel){
+            return StartStream(directory,context,window,camera,key,range.From,range.Until,cancel,path,decoded?"sdk-decoded":"sdk-mux",null);
+        }
+        Task StartStream(string directory,StreamContext context,IntPtr window,Camera camera,string key,DateTime? from,DateTime? until,CancellationToken cancel,string clipPath,string encoder,string rawPath) {
+            if(from.HasValue!=until.HasValue)throw new ArgumentException("Укажите обе границы архива.");
+            var utc=from.HasValue?new ArchiveRange(from.Value,until.Value).ToTransportUtc(camera):null;
             return Request("start",new Dictionary<string,object>{{"directory",directory},{"feature",context.FeatureCode},{"tokens",context.Tokens},{"window",window.ToInt64().ToString()},
                 {"device",Encode(context.DeviceParameters(camera,key))},{"server",Encode(context.ServerParameters())},
-                {"from",ArchiveRange.WorkerTime(from)},{"until",ArchiveRange.WorkerTime(until)},{"clip",clipPath??""},{"encoder",encoder??""}},cancel,18000);
+                {"from",ArchiveRange.WorkerTime(from)},{"until",ArchiveRange.WorkerTime(until)},
+                {"fromUtc",ArchiveRange.WorkerTime(utc==null?(DateTime?)null:utc.From)},{"untilUtc",ArchiveRange.WorkerTime(utc==null?(DateTime?)null:utc.Until)},
+                {"clip",clipPath??""},{"encoder",encoder??""},{"rawArchive",rawPath??""}},cancel,18000);
         }
         internal Task FinishClip(CancellationToken cancel){
             return Request("finish-clip",null,cancel,23000);
@@ -207,7 +231,16 @@ namespace VisionDesk {
             NativeStream sdk=null;
             FramePublisher publisher=null;
             ArchiveClipWriter clip=null;
+            ArchivePacketWriter raw=null;
+            ArchiveDecodedWriter decoded=null;
             string loadedDirectory=null;
+            string savePath=null;
+            bool saving=false;
+            StreamWriter frameTimes=null;
+            var frameTimesGate=new object();
+            Action closeFrameTimes=delegate{
+                lock(frameTimesGate){if(frameTimes!=null){frameTimes.Dispose();frameTimes=null;}}
+            };
             long lastPulse=0;
             using(var input=new VideoWorkerInput(Console.In,Send))try {
                 foreach(object request in input.Commands.GetConsumingEnumerable()) {
@@ -220,9 +253,12 @@ namespace VisionDesk {
                                 if(sdk==null||!String.Equals(directory,loadedDirectory,StringComparison.OrdinalIgnoreCase)) {
                                     if(sdk!=null)sdk.Dispose();sdk=new NativeStream();
                                     sdk.Stage+=delegate(string name){Send(new {kind="stage",name=name});};sdk.Report+=delegate(uint type,uint code){Send(new {kind="native-report",type=type,code=code});};
-                                    sdk.Message+=delegate(uint type,uint code){if(type==3)try{input.Commands.Add(new Dictionary<string,object>{{"op","attach-display"}});}catch(InvalidOperationException){}Send(new {kind="event",type=type,code=code});};
+                                    sdk.Message+=delegate(uint type,uint code){if(type==3&&Volatile.Read(ref raw)==null)try{input.Commands.Add(new Dictionary<string,object>{{"op","attach-display"}});}catch(InvalidOperationException){}Send(new {kind="event",type=type,code=code});};
                                     sdk.PictureSize=delegate(int width,int height){Send(new {kind="picture-size",width=width,height=height});};
-                                    sdk.FirstFrame=delegate{Send(new {kind="first-frame"});};
+                                    sdk.FirstFrame=delegate{
+                                        Send(new{kind="first-frame"});
+                                        if(savePath!=null&&decoded==null)try{input.Commands.Add(new Dictionary<string,object>{{"op","attach-record"}});}catch(InvalidOperationException){}
+                                    };
                                     sdk.Frame=delegate(IntPtr data,int size,int width,int height,int type){
                                         long now=Stopwatch.GetTimestamp(),previousPulse=Interlocked.Read(ref lastPulse);
                                         if(now-previousPulse>=Stopwatch.Frequency&&Interlocked.CompareExchange(ref lastPulse,now,previousPulse)==previousPulse)Send(new{kind="frame-pulse"});
@@ -237,14 +273,46 @@ namespace VisionDesk {
                                 Array.Clear(values,0,values.Length);
                                 if(op=="probe")sdk.Probe();
                                 else {
-                                    long handle;if(!Int64.TryParse(Json.Text(a,"window"),out handle)||handle==0)throw new ArgumentException("Не задано окно видео.");
                                     var range=ArchiveRange.ParseWorker(Json.Text(a,"from"),Json.Text(a,"until"));
+                                    var utc=ArchiveRange.ParseWorker(Json.Text(a,"fromUtc"),Json.Text(a,"untilUtc"));
+                                    if((range==null)!=(utc==null))throw new ArgumentException("Для архива нужны обе границы в UTC.");
+                                    string rawPath=Json.Text(a,"rawArchive");
+                                    if(rawPath.Length>0){
+                                        if(utc==null||raw!=null)throw new ArgumentException("Нужен новый сеанс с заданным интервалом архива.");
+                                        raw=new ArchivePacketWriter(rawPath);
+                                        sdk.Download(Json.Text(a,"feature"),Json.Text(a,"device"),Json.Text(a,"server"),utc,delegate(IntPtr data,int bytes,int kind){
+                                            if(raw.Append(data,bytes))Send(new{kind="first-packet",type=kind,bytes=bytes});
+                                            long now=Stopwatch.GetTimestamp(),previousPacket=Interlocked.Read(ref lastPulse);
+                                            if(now-previousPacket>=Stopwatch.Frequency&&Interlocked.CompareExchange(ref lastPulse,now,previousPacket)==previousPacket)Send(new{kind="frame-pulse"});
+                                        });
+                                        break;
+                                    }
+                                    long handle;if(!Int64.TryParse(Json.Text(a,"window"),out handle)||handle==0)throw new ArgumentException("Не задано окно видео.");
                                     string clipPath=Json.Text(a,"clip");
                                     if(clipPath.Length>0&&range==null)throw new ArgumentException("Сначала укажите интервал архива.");
-                                    var previousClip=Interlocked.Exchange(ref clip,clipPath.Length==0?null:new ArchiveClipWriter(Json.Text(a,"encoder"),clipPath));
+                                    string mode=Json.Text(a,"encoder");
+                                    if(mode=="sdk-mux"||mode=="sdk-decoded"){
+                                        savePath=clipPath;
+                                        if(mode=="sdk-decoded"){
+                                            decoded=new ArchiveDecodedWriter(ArchiveClipWriter.FindEncoder(),savePath);
+                                            sdk.ArchiveFrame=decoded.Offer;
+                                            Send(new{kind="stage",name="Сохранение декодированных кадров архива"});
+                                        }
+                                        lock(frameTimesGate){
+                                            frameTimes=new StreamWriter(new FileStream(savePath+".pts.csv",FileMode.CreateNew,FileAccess.Write,FileShare.Read),new UTF8Encoding(false));
+                                            frameTimes.WriteLine("sdk_timestamp");
+                                        }
+                                        sdk.FrameTimestamp=delegate(int stamp){
+                                            lock(frameTimesGate){
+                                                if(frameTimes!=null)frameTimes.WriteLine(stamp.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                                            }
+                                        };
+                                        clipPath="";
+                                    }
+                                    var previousClip=Interlocked.Exchange(ref clip,clipPath.Length==0?null:new ArchiveClipWriter(mode,clipPath));
                                     if(previousClip!=null)previousClip.Dispose();
                                     sdk.Start(new IntPtr(handle),Json.Text(a,"feature"),Json.Text(a,"device"),Json.Text(a,"server"),
-                                        range==null?(DateTime?)null:range.From,range==null?(DateTime?)null:range.Until);
+                                        utc==null?(DateTime?)null:utc.From,utc==null?(DateTime?)null:utc.Until);
                                 }break;
                             case "attach-display":
                                 try{
@@ -254,13 +322,37 @@ namespace VisionDesk {
                                     }
                                 }catch(VideoException error){Send(new {kind="frame-error",code=error.SdkCode});}
                                 continue;
+                            case "attach-record":
+                                try{
+                                    if(sdk!=null&&savePath!=null&&!saving){
+                                        Send(new{kind="stage",name="Сохранение исходного видео средствами SDK"});
+                                        sdk.StartSave(savePath);
+                                        saving=true;
+                                    }
+                                }catch(VideoException error){Send(new{kind="frame-error",code=error.SdkCode});}
+                                continue;
                             case "frames":
                                 var previous=Interlocked.Exchange(ref publisher,null);if(previous!=null)previous.Dispose();
                                 if(Json.Text(a,"enabled")=="True") {if(sdk==null)throw new InvalidOperationException("Сначала запустите видео.");sdk.AttachDisplay();var next=new FramePublisher();next.Failed=delegate(string error){Send(new {kind="frame-error",message=error});};Volatile.Write(ref publisher,next);}
                                 Send(new {id=id,url=publisher==null?"":publisher.Url});continue;
                             case "sound":if(sdk!=null)sdk.Sound(Json.Text(a,"enabled")=="True");break;
                             case "finish-clip":
-                                using(var recording=Interlocked.Exchange(ref clip,null)){
+                                if(decoded!=null){decoded.Finish();closeFrameTimes();}
+                                else if(saving){
+                                    try{sdk.StopSave();}
+                                    catch(VideoException error){
+                                        // Archive EOF can close the SDK recording before this command runs.
+                                        if(error.SdkCode!=0)throw;
+                                        using(var finishedFile=File.Open(savePath,FileMode.Open,FileAccess.Read,FileShare.Read)){
+                                            if(finishedFile.Length==0)throw;
+                                        }
+                                        Send(new{kind="stage",name="SDK уже закрыл файл архива"});
+                                    }
+                                    saving=false;
+                                    closeFrameTimes();
+                                }
+                                else if(raw!=null)raw.Finish();
+                                else using(var recording=Interlocked.Exchange(ref clip,null)){
                                     if(recording==null)throw new InvalidOperationException("Сохранение архива не запущено.");
                                     recording.Finish();
                                 }
@@ -273,7 +365,7 @@ namespace VisionDesk {
                     }catch(VideoException e){Send(new {id=id,errorKind="sdk",error="SDK error",operation=e.Operation,sdkCode=e.SdkCode,result=e.Result});}
                     catch(Exception e){Send(new {id=id,error=e is DllNotFoundException?"Не найдена зависимость видеобиблиотеки. Нужна полная установка компонента.":e.Message});}
                 }
-            }finally{input.Dispose();if(clip!=null)clip.Dispose();if(publisher!=null)publisher.Dispose();if(sdk!=null)sdk.Dispose();}
+            }finally{input.Dispose();if(clip!=null)clip.Dispose();if(publisher!=null)publisher.Dispose();try{if(sdk!=null)sdk.Dispose();}finally{closeFrameTimes();if(raw!=null)raw.Dispose();if(decoded!=null)decoded.Dispose();}}
         }
     }
 }
