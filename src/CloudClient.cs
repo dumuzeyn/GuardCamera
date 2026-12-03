@@ -21,6 +21,11 @@ namespace VisionDesk {
         public CameraStream StreamType=CameraStream.Main;
         internal object Device, Connection, Status;
         internal string StreamBizUrl="";
+        internal Camera ForStream(CameraStream stream){
+            var copy=(Camera)MemberwiseClone();
+            copy.StreamType=stream;
+            return copy;
+        }
         public override string ToString() { return Name + "  ·  " + Channel; }
     }
     public class Country {
@@ -315,16 +320,16 @@ namespace VisionDesk {
             internal object Status;
             internal DeviceKeyException Issue;
         }
-        static DeviceKeyException CheckDeviceKey(Camera camera,string key,bool refreshed=false) {
+        internal static DeviceKeyException CheckDeviceKey(Camera camera,string key,bool refreshed=false) {
             try{StreamContext.ValidateKey(camera,key,refreshed);return null;}
             catch(DeviceKeyException error){return error;}
             catch(InvalidDataException error){return new DeviceKeyException("invalid-status",error.Message);}
         }
-        internal async Task<List<DeviceKeyCheck>> ValidateDeviceKeysForSave(IEnumerable<Camera> devices,string key,CancellationToken cancel) {
+        internal async Task<List<DeviceKeyCheck>> ValidateDeviceKeys(IEnumerable<Camera> devices,string key,CancellationToken cancel) {
             cancel.ThrowIfCancellationRequested();
             if(!IsLoggedIn)throw new OperationCanceledException();
             var checks=devices.Select(device=>new DeviceKeyCheck{Device=device,Status=device.Status,Issue=CheckDeviceKey(device,key)}).ToList();
-            var pending=checks.Where(check=>check.Issue!=null&&(check.Issue.Reason=="mismatch"||check.Issue.Reason=="invalid-verifier"||check.Issue.Reason=="invalid-status"))
+            var pending=checks.Where(check=>check.Issue!=null&&check.Issue.CanRefresh)
                 .ToDictionary(check=>check.Device.Serial,StringComparer.Ordinal);
             if(pending.Count==0)return checks;
             string session=SessionId;
@@ -385,6 +390,30 @@ namespace VisionDesk {
                 if(devices.Count<100) break;
             }
             return result.GroupBy(c=>c.Serial+":"+c.Channel).Select(g=>g.First()).OrderBy(c=>c.DeviceName,StringComparer.CurrentCultureIgnoreCase).ThenBy(c=>c.Serial,StringComparer.Ordinal).ThenBy(c=>c.Channel).ToList();
+        }
+        internal async Task<List<ArchiveRecording>> ArchiveRecordings(Camera camera,ArchiveRange range,CancellationToken cancel){
+            if(!IsLoggedIn)throw new InvalidOperationException("Сначала войдите в облачный аккаунт.");
+            string session=SessionId;
+            string query="v3/streaming/records?deviceSerial="+Uri.EscapeDataString(camera.Serial)+
+                "&channelNo="+camera.Channel.ToString(System.Globalization.CultureInfo.InvariantCulture)+
+                "&stopTime="+Uri.EscapeDataString(ArchiveRange.WorkerTime(range.Until))+"&size=50";
+            var records=new List<ArchiveRecording>();
+            var cursor=range.From;
+            for(int page=0;page<32;page++){
+                var response=Parse(await Send(HttpMethod.Get,query+"&startTime="+Uri.EscapeDataString(ArchiveRange.WorkerTime(cursor)),null,true,cancel));
+                cancel.ThrowIfCancellationRequested();
+                if(SessionId!=session)throw new OperationCanceledException();
+                Check(response);
+                var batch=Json.List(Json.Get(response,"records")).Select(ArchiveRecording.Read)
+                    .Where(record=>record!=null&&record.End>cursor&&record.Begin<range.Until).ToArray();
+                records.AddRange(batch);
+                if(!String.Equals(Json.Text(response,"isFinished"),"false",StringComparison.OrdinalIgnoreCase))return records;
+                var next=batch.Select(record=>record.End).DefaultIfEmpty(cursor).Max();
+                if(next>=range.Until)return records;
+                if(next<=cursor)break;
+                cursor=next;
+            }
+            throw new InvalidDataException("Облако вернуло неполный список записей.");
         }
         public async Task<StreamContext> PrepareStream(Camera camera,CancellationToken cancel) {
             if(!IsLoggedIn)throw new InvalidOperationException("Сначала войдите в облачный аккаунт.");

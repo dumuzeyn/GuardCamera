@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace VisionDesk {
@@ -10,6 +11,9 @@ namespace VisionDesk {
         string deviceKeyDiagnostic="";
         readonly ContextMenuStrip deviceKeyMenu=new ContextMenuStrip();
         Camera deviceKeyTarget;
+        string playbackKeySession;
+        readonly Dictionary<string,Task<List<CloudClient.DeviceKeyCheck>>> pendingKeyRefreshes=
+            new Dictionary<string,Task<List<CloudClient.DeviceKeyCheck>>>(StringComparer.Ordinal);
 
         void InitializeDeviceKeyMenu(){
             deviceKeyMenu.Items.Add("Код шифрования устройства…",null,delegate{
@@ -24,7 +28,7 @@ namespace VisionDesk {
         }
         internal async System.Threading.Tasks.Task SaveIndividualDeviceCode(Camera device,string key,CancellationToken cancel){
             string session=cloud.SessionId;
-            var checks=await cloud.ValidateDeviceKeysForSave(new[]{device},key,cancel);
+            var checks=await cloud.ValidateDeviceKeys(new[]{device},key,cancel);
             cancel.ThrowIfCancellationRequested();
             if(closing||cloud.SessionId!=session)throw new OperationCanceledException();
             ApplyDeviceKeyStatuses(checks);
@@ -98,6 +102,47 @@ namespace VisionDesk {
             return deviceKeys.GetForPlayback(cloud.Host,cloud.UserId,serial);
         }
 
+        internal async Task<string> ResolvePlaybackKey(Camera camera,string key,CancellationToken cancel){
+            cancel.ThrowIfCancellationRequested();
+            var issue=CloudClient.CheckDeviceKey(camera,key);
+            if(issue==null)return key;
+            if(!issue.CanRefresh)throw issue;
+
+            string session=cloud.SessionId;
+            if(playbackKeySession!=session){pendingKeyRefreshes.Clear();playbackKeySession=session;}
+            Task<List<CloudClient.DeviceKeyCheck>> refresh;
+            if(!pendingKeyRefreshes.TryGetValue(camera.Serial,out refresh)){
+                refresh=cloud.ValidateDeviceKeys(new[]{camera},key,lifetime.Token);
+                pendingKeyRefreshes.Add(camera.Serial,refresh);
+            }
+            try{
+                var checks=await refresh;
+                cancel.ThrowIfCancellationRequested();
+                if(closing||cloud.SessionId!=session)throw new OperationCanceledException();
+                var check=checks[0];
+                if(check.Issue!=null&&check.Issue.Reason!="mismatch-after-refresh")throw check.Issue;
+                ApplyDeviceKeyStatuses(checks);
+                camera.Status=check.Status;
+                issue=CloudClient.CheckDeviceKey(camera,key,true);
+                if(issue==null)return key;
+                if(issue.Reason!="mismatch-after-refresh"||deviceKeys==null)throw issue;
+
+                // Old per-device codes can be masked by a newer account default.
+                // Only a match against the freshly fetched verifier can select an alternative.
+                foreach(string candidate in deviceKeys.GetPlaybackCandidates(cloud.Host,cloud.UserId,camera.Serial)){
+                    if(candidate!=key&&CloudClient.CheckDeviceKey(camera,candidate,true)==null)return candidate;
+                }
+                throw new DeviceKeyException(issue.Reason,"Сохранённые коды не подошли для «"+camera.DeviceName+
+                    "». Укажите код этого регистратора в разделе «Устройства».");
+            }finally{
+                Task<List<CloudClient.DeviceKeyCheck>> pending;
+                if(pendingKeyRefreshes.TryGetValue(camera.Serial,out pending)&&pending==refresh){
+                    pendingKeyRefreshes.Remove(camera.Serial);
+                    if(pendingKeyRefreshes.Count==0)playbackKeySession=null;
+                }
+            }
+        }
+
         void ChangePlaybackCode(Action update,string recorder=null){
             var active=IsWallMode?wall.Tiles.Where(tile=>tile.Camera!=null&&(tile.Playing||tile.Starting)
                 &&(recorder==null||tile.Camera.Serial==recorder)).ToList():new List<CameraTile>();
@@ -162,7 +207,7 @@ namespace VisionDesk {
                 try {
                     var devices=cameraItems.GroupBy(camera=>camera.Serial).Select(group=>group.First())
                         .Where(camera=>deviceKeys.GetOverride(cloud.Host,cloud.UserId,camera.Serial).Length==0).ToList();
-                    var verification=cloud.ValidateDeviceKeysForSave(devices,code,lifetime.Token);
+                    var verification=cloud.ValidateDeviceKeys(devices,code,lifetime.Token);
                     if(!verification.IsCompleted)result.Text="Сверяем код по регистраторам…";
                     var checks=await verification;
                     if(closing||row.IsDisposed||cloud.SessionId!=session)return;

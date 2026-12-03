@@ -38,16 +38,19 @@ namespace VisionDesk {
             title.Height=32;
             title.Padding=new Padding(2,8,0,0);
             workspaceActions.Controls.AddRange(new Control[]{title,play,stop,sound,screenshot,streamQuality});
-            workspaceActions.Controls.Add(Button("Архив",delegate{archiveOpen=!archiveOpen;ApplyWorkspace();},false,75));
+            workspaceActions.Controls.Add(Button("Архив",delegate{archiveOpen=!archiveOpen;ApplyWorkspace();RefreshArchiveCatalogue();},false,75));
             viewerBody.Controls.Add(workspaceTop,0,0);
             viewerBody.Controls.Add(workspaceActions,0,1);
             workspaceTop.SizeChanged+=delegate{ApplyWorkspace();};
             workspaceActions.SizeChanged+=delegate{ApplyWorkspace();};
+            workspaceArchive.SizeChanged+=delegate{ApplyWorkspace();};
+            workspaceHints.SetToolTip(from,"Начало по местному времени регистратора");
+            workspaceHints.SetToolTip(until,"Конец по местному времени регистратора");
             tabs.SelectedIndexChanged+=delegate{ApplyWorkspace();};
             ApplyWorkspace();
         }
         static int ToolbarHeight(FlowLayoutPanel panel) {
-            int rows=1,at=0;foreach(Control control in panel.Controls){int width=control.Width+control.Margin.Horizontal;if(at>0&&at+width>panel.ClientSize.Width){rows++;at=0;}at+=width;}return rows*39;
+            int rows=1,at=0;foreach(Control control in panel.Controls){if(!control.Visible)continue;int width=control.Width+control.Margin.Horizontal;if(at>0&&at+width>panel.ClientSize.Width){rows++;at=0;}at+=width;}return rows*39;
         }
         void ApplyWorkspace() {
             if(workspaceShell==null||workspaceLayout)return;workspaceLayout=true;
@@ -68,7 +71,11 @@ namespace VisionDesk {
                 workspaceSplit.Panel2.Padding=new Padding(2,0,2,0);
                 workspaceTop.Visible=workspaceActions.Visible=!focus;
                 workspaceArchive.Visible=!focus&&archiveOpen;
-                viewerBody.RowStyles[2].Height=!focus&&archiveOpen?44:0;
+                if(!focus&&archiveOpen){
+                    int archiveHeight=ToolbarHeight(archiveActions);
+                    ((TableLayoutPanel)workspaceArchive).RowStyles[0].Height=archiveHeight;
+                    viewerBody.RowStyles[2].Height=archiveHeight+75;
+                }else viewerBody.RowStyles[2].Height=0;
                 video.Margin=new Padding(0,2,0,2);
                 workspaceShell.ResumeLayout(true);
                 viewerBody.PerformLayout();
@@ -79,9 +86,9 @@ namespace VisionDesk {
             }finally{workspaceLayout=false;}
         }
         void UpdateWallProgress() {
-            if(!IsWallMode||changingLayout||tabs.SelectedIndex!=2)return;var tile=wall.Active;diagnostic=tile.Diagnostic;
+            if(!IsWallMode||changingLayout||tabs.SelectedIndex!=2||archiveExportCancellation!=null)return;var tile=wall.Active;diagnostic=tile.Diagnostic;
             int assigned=wall.Tiles.Count(t=>t.Camera!=null),ready=wall.Tiles.Count(t=>t.Playing),waiting=wall.Tiles.Count(t=>t.Starting);
-            string progress="В эфире "+ready+" из "+assigned+" · подключается: "+waiting;
+            string progress=(activeArchive==null?"В эфире ":"Архив "+activeArchive.Caption+" · ")+ready+" из "+assigned+" · подключается: "+waiting;
             if(tile.Camera!=null&&!tile.Playing&&tile.StatusText.Length>0)progress+=" · Ячейка "+(tile.Index+1)+": "+tile.StatusText.Replace("\n"," ");
             SetStatus(progress);
         }

@@ -41,7 +41,7 @@ namespace VisionDesk {
             layoutMode.Margin=new Padding(0,7,10,0);
             foreach(int count in CameraWall.Modes)layoutMode.Items.Add(count);
             layoutMode.SelectedIndex=0;
-            wall=new CameraWall{Visible=false,FillFrame=true};wall.Prepare=cloud.PrepareStream;wall.Renew=cloud.PlayTokens;wall.InvalidateRoutes=cloud.InvalidateCameraRoute;video.Controls.Add(wall);
+            wall=new CameraWall{Visible=false,FillFrame=true};wall.ResolveKey=ResolvePlaybackKey;wall.Prepare=cloud.PrepareStream;wall.Renew=cloud.PlayTokens;wall.InvalidateRoutes=cloud.InvalidateCameraRoute;video.Controls.Add(wall);
             wall.SelectionChanged+=SelectWallTile;wall.Changed+=QueueWallRefresh;wall.FrameReady+=QueueRememberView;
             wall.OpenSingle+=delegate(CameraTile tile){
                 if(tile.Camera==null)return;
@@ -241,14 +241,15 @@ namespace VisionDesk {
                 wall.Active.Assign(camera,CameraWall.DefaultStream);
                 FillEmptyWall(camera);
                 wall.AssignActive(camera,CameraWall.DefaultStream);
-            }else if(IsWallMode)wall.AssignActive(camera,SelectedStream());
+            }else if(IsWallMode)wall.AssignActive(camera,activeArchive==null?SelectedStream():CameraStream.Main);
             else if(selected!=camera)StopVideo();
             selected=camera;
             if(switchedRecorder)RenderCameraTree();
             diagnostic="";title.Text=camera.DeviceName+" · "+camera.Name;RefreshPlaceholder();UpdateControls();
             SetStatus(camera.DeviceName+" · "+camera.Name);
-            if(changedDevice&&autoPlay.Checked&&cloud.IsLoggedIn&&!closing)await StartAssignedTiles();
-            else if(!CurrentPlaying&&!CurrentStarting)ScheduleAutoPlay();
+            if(changedDevice&&activeArchive==null&&autoPlay.Checked&&cloud.IsLoggedIn&&!closing)await StartAssignedTiles();
+            else if(changedDevice&&activeArchive!=null&&archiveWholeWall&&cloud.IsLoggedIn&&!closing)await StartAssignedTiles(activeArchive);
+            else if((IsWallMode&&!wall.Active.MatchesArchive(activeArchive))||(!CurrentPlaying&&!CurrentStarting))ScheduleAutoPlay();
         }
         void ClearWallCameras(){
             if(wall==null)return;
@@ -298,22 +299,23 @@ namespace VisionDesk {
                 FillEmptyWall(camera);
                 RenderCameraTree();
                 SelectWallTile();
-                await StartAssignedTiles();
+                if(activeArchive==null||archiveWholeWall)await StartAssignedTiles(activeArchive);
+                else ScheduleAutoPlay();
             }else if(!suppressAutoFill&&!IsWallMode){
                 RenderCameraTree();
-                if(wasRunning&&autoPlay.Checked&&!CurrentPlaying&&!CurrentStarting)ScheduleAutoPlay();
+                if((wasRunning&&autoPlay.Checked||activeArchive!=null)&&!CurrentPlaying&&!CurrentStarting)ScheduleAutoPlay();
             }
             QueueRememberView();
         }
         void StopSelectedVideo(){autoPlayDelay.Stop();if(IsWallMode){wall.Active.Stop();UpdateControls();}else StopVideo();}
         void StopAllVideo(){if(historyDelay.Enabled)RememberView();historyDelay.Stop();StopVideo();if(wall!=null)wall.StopAll();UpdateControls();}
-        async Task StartWallTile(CameraTile tile,bool archive) {
+        async Task StartWallTile(CameraTile tile,ArchiveRange range) {
             if(closing||tile.Camera==null)return;
             var camera=tile.Camera;
             try {
                 if(String.IsNullOrWhiteSpace(sdkPath.Text))throw new InvalidOperationException("Выберите совместимый SDK в настройках.");
-                if(archive&&until.Value<=from.Value)throw new ArgumentException("Конец архива должен быть позже начала.");
-                await tile.Start(sdkPath.Text,GetDeviceKey(camera.Serial),archive?(DateTime?)from.Value:null,archive?(DateTime?)until.Value:null);
+                if(range!=null)tile.Assign(camera,CameraStream.Main);
+                await tile.Start(sdkPath.Text,GetDeviceKey(camera.Serial),range==null?(DateTime?)null:range.From,range==null?(DateTime?)null:range.Until);
             } catch(Exception error){
                 if(tile.IsDisposed||tile.Camera!=camera)return;
                 tile.ShowIssue(error.Message);
@@ -344,8 +346,9 @@ namespace VisionDesk {
                 }
             });
         }
-        async Task StartAssignedTiles(){
-            var tasks=wall.Tiles.Where(t=>t.Camera!=null&&!t.Playing&&!t.Starting).Select(t=>StartWallTile(t,false)).ToArray();
+        async Task StartAssignedTiles(ArchiveRange range=null,bool restart=false){
+            var tasks=wall.Tiles.Where(t=>t.Camera!=null&&(restart||!t.MatchesArchive(range)||(!t.Playing&&!t.Starting)))
+                .Select(t=>StartWallTile(t,range)).ToArray();
             await Task.WhenAll(tasks);
             UpdateControls();
         }
@@ -364,7 +367,7 @@ namespace VisionDesk {
             if(scene.Slots.Count==0)return;lastScene=scene;if(viewHistory!=null)try{viewHistory.Save(cloud.Host,cloud.UserId,scene);}catch{SetStatus("Просмотр работает, но сохранить последнюю раскладку не удалось.");}UpdateBrowseControls();
         }
         async Task RestoreLastView() {
-            if(lastScene==null||!cloud.IsLoggedIn)return;var scene=lastScene;StopAllVideo();tabs.SelectedIndex=2;deviceSearch.Clear();RenderCameraTree();suppressAutoFill=true;try{layoutMode.SelectedItem=scene.Count;}finally{suppressAutoFill=false;}
+            if(lastScene==null||!cloud.IsLoggedIn)return;var scene=lastScene;ClearArchiveMode();StopAllVideo();tabs.SelectedIndex=2;deviceSearch.Clear();RenderCameraTree();suppressAutoFill=true;try{layoutMode.SelectedItem=scene.Count;}finally{suppressAutoFill=false;}
             var available=scene.Slots.OrderBy(slot=>slot.Index).Select(slot=>new{
                 Slot=slot,Camera=cameraItems.FirstOrDefault(c=>c.Serial==slot.Serial&&c.Channel==slot.Channel)
             }).Where(item=>item.Camera!=null).ToList();

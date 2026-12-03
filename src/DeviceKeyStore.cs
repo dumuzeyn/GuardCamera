@@ -60,6 +60,10 @@ namespace VisionDesk {
             string common=GetCommon(host,user);
             return common.Length>0?common:Get(host,user,serial);
         }
+        internal IEnumerable<string> GetPlaybackCandidates(string host,string user,string serial){
+            return new[]{GetOverride(host,user,serial),GetCommon(host,user),Get(host,user,serial)}
+                .Where(key=>key.Length>0).Distinct(StringComparer.Ordinal);
+        }
         internal void SaveOverride(string host,string user,string serial,string key){Save(host,user,OverrideScope(serial),key);}
         internal void ForgetOverride(string host,string user,string serial){Forget(host,user,OverrideScope(serial));}
         internal void SaveCommon(string host,string user,string key){Save(host,user,CommonScope,key);}

@@ -18,6 +18,7 @@
           <Component Id="GuardCameraClient" Guid="5D3F5CCA-78A4-46E8-B794-AA6F55769C0D">
             <File Id="GuardCameraExe" Source="$(var.BuildDirectory)\GuardCamera.exe" />
             <File Id="VideoLogConfiguration" Source="$(var.BuildDirectory)\log4cxx.properties" />
+            <File Id="LocalControlScript" Source="$(var.BuildDirectory)\GuardCamera-Control.ps1" />
             <File Id="ProjectLicense" Name="LICENSE.txt" Source="$(var.LicensePath)" />
             <Shortcut Id="GuardCameraStartShortcut" Directory="ProgramMenuFolder" Name="GuardCamera"
                       Target="[#GuardCameraExe]" WorkingDirectory="INSTALLFOLDER"

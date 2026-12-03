@@ -69,7 +69,9 @@ namespace VisionDesk {
                 ApplyWallSelection(recorder,keys,selected);
                 RenderCameraTree();
                 SelectWallTile();
-                if(autoPlay.Checked)await StartAssignedTiles();
+                if(archiveWholeWall)await StartAssignedTiles(activeArchive);
+                else if(activeArchive!=null)ScheduleAutoPlay();
+                else if(autoPlay.Checked)await StartAssignedTiles();
             }else {
                 var camera=ResolveSelection(recorder,keys).FirstOrDefault();
                 if(camera!=null)SelectCamera(camera,true);

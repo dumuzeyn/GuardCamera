@@ -30,6 +30,12 @@ namespace VisionDesk {
             if(args.Any(a=>a.StartsWith("--fixture-wall",StringComparison.Ordinal))) {
                 using(var pulse=new System.Threading.Timer(delegate{Console.WriteLine("{\"kind\":\"frame-pulse\"}");},null,Timeout.Infinite,1000)){
                 string line;while((line=Console.ReadLine())!=null){var request=Json.Serializer.DeserializeObject(line);int id=Json.Int(request,"id");if(Json.Text(request,"op")=="start"){
+                    if(args.Contains("--fixture-wall-archive")){
+                        var input=Json.Get(request,"args");
+                        if(Json.Text(input,"from")!="2024-01-15T09:20:00"||Json.Text(input,"until")!="2024-01-15T09:23:00"){
+                            Console.WriteLine(Json.Serializer.Serialize(new{id=id,error="Wrong archive interval"}));continue;
+                        }
+                    }
                     if(args.Contains("--fixture-wall-dual-error")){Console.WriteLine("{\"kind\":\"event\",\"type\":0,\"code\":26106}");Console.WriteLine(Json.Serializer.Serialize(new{id=id,errorKind="sdk",error="synthetic SDK failure",operation="ns-play",sdkCode=26106,result=-1}));continue;}
                     bool missingSub=args.Contains("--fixture-wall-require-main")&&Json.Int(Json.Serializer.DeserializeObject(Json.Text(Json.Get(request,"args"),"device")),"StreamType")==2;
                     if(missingSub||args.Contains("--fixture-wall-error")||args.Contains("--fixture-wall-2027"))Console.WriteLine(Json.Serializer.Serialize(new{kind="event",type=0,code=missingSub?26106:args.Contains("--fixture-wall-2027")?2027:25451}));
@@ -42,6 +48,28 @@ namespace VisionDesk {
             if(args.Length==2&&args[0]=="--native-wire-only"){try{NativeWireTests.Run(args[1],Assert).GetAwaiter().GetResult();Console.WriteLine("Passed: "+count);return 0;}catch(Exception e){Console.Error.WriteLine(e);return 1;}}
             if(args.Contains("--fixture-hang")){Console.ReadLine();Thread.Sleep(Timeout.Infinite);return 0;}
             if(args.Contains("--fixture-crash")){Console.ReadLine();return 42;}
+            bool archiveReturned=args.Contains("--fixture-archive-exit-after-return");
+            if(archiveReturned||args.Contains("--fixture-archive-exit")){
+                Console.ReadLine();
+                using(var output=new StreamWriter(Console.OpenStandardOutput(),new UTF8Encoding(false))){
+                    output.WriteLine("{\"kind\":\"stage\",\"name\":\"warming up\"}");
+                    output.WriteLine(Json.Serializer.Serialize(new {kind="stage",name="Запрос архива"}));
+                    output.WriteLine("{\"kind\":\"native-report\",\"type\":90,\"code\":10253}");
+                    if(archiveReturned)output.WriteLine(Json.Serializer.Serialize(new {kind="stage",name="Ожидание кадров архива (NS_Play_V17 вернул 0)"}));
+                }
+                return unchecked((int)0xC0000417);
+            }
+            if(args.Contains("--fixture-unicode-path")){
+                using(var input=new StreamReader(Console.OpenStandardInput(),Encoding.UTF8)){
+                    var packet=Json.Serializer.DeserializeObject(input.ReadLine());
+                    string directory=Json.Text(Json.Get(packet,"args"),"directory");
+                    Console.WriteLine(Json.Serializer.Serialize(new{
+                        id=Json.Int(packet,"id"),error=directory==@"C:\Архив\录像"?"":"The worker received a different path."
+                    }));
+                    input.ReadLine();
+                    return 0;
+                }
+            }
             if(args.Contains("--fixture-first-frame")) {
                 Console.ReadLine();Console.WriteLine("{\"kind\":\"event\",\"type\":3,\"code\":0}");Console.WriteLine("{\"id\":1}");
                 Console.ReadLine();Console.WriteLine("{\"kind\":\"first-frame\"}");Console.WriteLine("{\"id\":2}");Console.ReadLine();return 0;
@@ -71,6 +99,8 @@ namespace VisionDesk {
         }
         static async Task Run(bool online,bool native,string nativeDirectory) {
             BrowseTests.Run(Assert);
+            ArchiveTests.Run(Assert);
+            LocalControlTests.Run(Assert);
             PlaybackTests.Run(Assert);
             RecoveryTests.Run(Assert);
             await BrowseTests.ProcessChecks(Assert);
@@ -197,6 +227,10 @@ namespace VisionDesk {
             string self=System.Reflection.Assembly.GetExecutingAssembly().Location;
             await RecoveryTests.PulseChecks(Assert,self);
             await RecoveryCloudTests.Run(Assert);
+            using(var engine=new VideoProcess(self,"--fixture-unicode-path",3000)){
+                await engine.Probe(@"C:\Архив\录像","",CancellationToken.None);
+                Assert(true,"the video worker receives a Unicode library path unchanged");
+            }
             using(var engine=new VideoProcess(self,"--fixture-first-frame",3000)) {
                 int connected=0;var frame=new TaskCompletionSource<bool>();
                 engine.Message+=delegate(uint type,uint code){if(type==3)connected++;};engine.FirstFrame+=delegate{frame.TrySetResult(true);};
@@ -245,6 +279,26 @@ namespace VisionDesk {
             using(var engine=new VideoProcess(self,"--fixture-crash",2000)) {
                 bool failed=false;try{await engine.Probe("unused","api.guardingvisionru.com",CancellationToken.None);}catch(IOException){failed=true;}
                 Assert(failed,"video crash is reported as an error without terminating parent");
+            }
+            using(var engine=new VideoProcess(self,"--fixture-archive-exit",2000)) {
+                var notification=new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                engine.Stage+=delegate(string stage){if(stage=="warming up")Thread.Sleep(150);};
+                engine.Failed+=delegate(Exception error){notification.TrySetResult(engine.LastNativeReport);};
+                IOException failure=null;
+                try{await engine.Probe("unused","",CancellationToken.None);}catch(IOException error){failure=error;}
+                Assert(failure!=null&&failure.Message.Contains("Запрос архива")&&failure.Message.Contains("C0000417"),
+                    "worker exit retains the archive stage even when stdout is buffered");
+                Assert(await Task.WhenAny(notification.Task,Task.Delay(2000))==notification.Task&&notification.Task.Result=="type: 90, code: 10253",
+                    "archive failure notification includes the final SDK report");
+                IOException retryFailure=null;
+                try{await engine.Probe("unused","",CancellationToken.None);}catch(IOException error){retryFailure=error;}
+                Assert(Object.ReferenceEquals(retryFailure,failure),"a command given to an exited worker returns its original failure");
+            }
+            using(var engine=new VideoProcess(self,"--fixture-archive-exit-after-return",2000)) {
+                IOException failure=null;
+                try{await engine.Probe("unused","",CancellationToken.None);}catch(IOException error){failure=error;}
+                Assert(failure!=null&&failure.Message.Contains("NS_Play_V17 вернул 0")&&failure.Message.Contains("C0000417"),
+                    "an archive exit after the SDK returned keeps the later stage and numeric result");
             }
             if(native) {
                 string directory=nativeDirectory??NativeSdk.FindInstalled();Assert(!String.IsNullOrEmpty(directory),"NATIVE video component selected");

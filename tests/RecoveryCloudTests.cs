@@ -58,12 +58,12 @@ namespace VisionDesk {
             camera.Status=oldStatus;
             second.Status=oldStatus;
             handler.FreshStatuses=new Dictionary<string,object>{{camera.Serial,newStatus},{second.Serial,oldStatus},{"OTHER-RECORDER",newStatus}};
-            var checks=await client.ValidateDeviceKeysForSave(new[]{camera,second},entered,CancellationToken.None);
+            var checks=await client.ValidateDeviceKeys(new[]{camera,second},entered,CancellationToken.None);
             check(checks[0].Issue==null&&Json.Text(checks[0].Status,"encryptPwd")==Json.Text(newStatus,"encryptPwd")&&handler.KeyRefreshes==1&&handler.RefreshIsReadOnly,
                 "a single authenticated metadata refresh revalidates the common code without submitting it");
             check(checks[1].Issue!=null&&checks[1].Issue.Reason=="mismatch-after-refresh","a recorder can reject the common code independently of the recorder that accepted it");
             check(ReferenceEquals(camera.Status,oldStatus),"verification leaves the previous metadata in place until the caller applies a successful save");
-            await client.ValidateDeviceKeysForSave(new[]{camera,second},"synthetic-old-device-key",CancellationToken.None);
+            await client.ValidateDeviceKeys(new[]{camera,second},"synthetic-old-device-key",CancellationToken.None);
             check(handler.KeyRefreshes==1,"local verifier match makes no extra cloud request");
             await ExpectKeyRejection(client,camera,"synthetic-wrong-device-key","mismatch-after-refresh",check);
             handler.FreshStatuses[camera.Serial]=new Dictionary<string,object>{{"isEncrypt",true}};
@@ -74,7 +74,7 @@ namespace VisionDesk {
                 "revalidating a key does not reauthenticate, request play tokens, or reload channels");
         }
         static async Task ExpectKeyRejection(CloudClient client,Camera camera,string key,string reason,Action<bool,string> check) {
-            var error=(await client.ValidateDeviceKeysForSave(new[]{camera},key,CancellationToken.None)).Single().Issue;
+            var error=(await client.ValidateDeviceKeys(new[]{camera},key,CancellationToken.None)).Single().Issue;
             check(error!=null&&error.Reason==reason&&!error.Message.Contains(key),"device key rejection has a safe diagnostic: "+reason);
         }
         sealed class Handler:HttpMessageHandler {

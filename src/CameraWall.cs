@@ -16,6 +16,7 @@ namespace VisionDesk {
         bool fillFrame;
         internal bool FillFrame {get{return fillFrame;}set{if(fillFrame==value)return;fillFrame=value;foreach(var tile in tiles)tile.RefreshLayout();PerformLayout();}}
         internal readonly SemaphoreSlim SetupSlots=new SemaphoreSlim(2,2);
+        internal Func<Camera,string,CancellationToken,Task<string>> ResolveKey;
         internal Func<Camera,CancellationToken,Task<StreamContext>> Prepare;
         internal Func<int,CancellationToken,Task<string[]>> Renew;
         internal Action<Camera> InvalidateRoutes;
@@ -119,6 +120,10 @@ namespace VisionDesk {
         internal VideoProcess Engine {get;private set;}
         internal bool Playing {get;private set;}
         internal bool Starting {get;private set;}
+        internal bool IsArchive {get{return from.HasValue;}}
+        internal bool MatchesArchive(ArchiveRange range){
+            return range==null?!IsArchive:from==range.From&&until==range.Until;
+        }
         internal bool Audio;
         internal string Diagnostic="";
         internal event Action Chosen,Changed,FrameReady,OpenSingle;
@@ -146,7 +151,7 @@ namespace VisionDesk {
         internal async Task Start(string path,string deviceKey,DateTime? start,DateTime? end) {
             if(Camera==null)return;
             if(!IsHandleCreated)CreateHandle();
-            StreamContext.ValidateKey(Camera,deviceKey);Stop();previousFailure="";directory=path;key=deviceKey;from=start;until=end;recovery.Reset();lifetime=new CancellationTokenSource();await StartAttempt();
+            Stop();previousFailure="";directory=path;key=deviceKey;from=start;until=end;recovery.Reset();lifetime=new CancellationTokenSource();await StartAttempt();
         }
         async Task StartAttempt() {
             var current=lifetime;if(current==null||current.IsCancellationRequested||Camera==null)return;
@@ -155,7 +160,11 @@ namespace VisionDesk {
             bool entered=false;StreamContext context=null;Task<StreamContext> preparation=null;VideoProcess engine=null;
             var ready=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             try {
+                string playbackKey=key;
+                if(owner.ResolveKey==null)StreamContext.ValidateKey(Camera,playbackKey);
+                else playbackKey=await owner.ResolveKey(Camera,playbackKey,token);
                 await owner.SetupSlots.WaitAsync(token);entered=true;token.ThrowIfCancellationRequested();
+                key=playbackKey;
                 message.Text="Подготовка подключения…";Notify();
                 engine=owner.CreateEngine();Engine=engine;engine.RenewTokens=owner.Renew;
                 engine.PictureSize+=delegate(int w,int h){Dispatch(delegate{if(Engine!=engine||source==new Size(w,h))return;source=new Size(w,h);if(!owner.FillFrame)owner.PerformLayout();LayoutFrame();});};
@@ -163,14 +172,14 @@ namespace VisionDesk {
                 engine.Message+=delegate(uint type,uint code){Dispatch(delegate{if(Engine!=engine)return;if(type==0||type==2){ready.TrySetResult(false);Fail(code,VideoException.Describe((int)code));}else if(type==3&&!Playing)message.Text="Соединение установлено.\nОжидание кадра…";else if(type==5){ready.TrySetResult(false);Stop();message.Text="Архив завершён";}});};
                 engine.Failed+=delegate(Exception error){Dispatch(delegate{if(Engine==engine){ready.TrySetResult(false);WorkerFailure(engine,error.Message);}});};
                 engine.FrameError+=delegate(string error){Dispatch(delegate{if(Engine==engine){Diagnostic=error;Notify();}});};
-                var camera=new Camera{Serial=Camera.Serial,Name=Camera.Name,DeviceName=Camera.DeviceName,Channel=Camera.Channel,StreamType=Stream,Device=Camera.Device,Connection=Camera.Connection,Status=Camera.Status,StreamBizUrl=Camera.StreamBizUrl};
+                var camera=Camera.ForStream(from.HasValue?CameraStream.Main:Stream);
                 using(var setup=CancellationTokenSource.CreateLinkedTokenSource(token)){
                     setup.CancelAfter(15000);preparation=owner.Prepare(camera,setup.Token);var probe=engine.Probe(directory,"",setup.Token);await Task.WhenAll(preparation,probe);context=preparation.Result;
                     setup.Token.ThrowIfCancellationRequested();
                 }
                 token.ThrowIfCancellationRequested();if(Engine!=engine)return;
                 attemptStarted=Stopwatch.GetTimestamp();watchdog.Start();message.Text="Ожидание первого кадра…";
-                await engine.Start(directory,context,surface.Handle,camera,key,from,until,token);
+                await engine.Start(directory,context,surface.Handle,camera,playbackKey,from,until,token);
                 // Keep at most two expensive initial negotiations active. Do
                 // not occupy a slot indefinitely for an unavailable channel.
                 await Task.WhenAny(ready.Task,Task.Delay(6000,token));token.ThrowIfCancellationRequested();
@@ -189,7 +198,11 @@ namespace VisionDesk {
                     if(cloudError!=null)ShowCloudIssue(cloudError);
                     else if(sdkError!=null)Fail((uint)sdkError.SdkCode,sdkError.Message);
                     else if(engine!=null&&(error is TimeoutException||error is System.IO.IOException||error is System.Net.Http.HttpRequestException))WorkerFailure(engine,error.Message);
-                    else{Diagnostic="startup error: "+error.GetType().Name;Stop();message.Text=error.Message;Notify();}
+                    else{
+                        var keyError=error as DeviceKeyException;
+                        Diagnostic=keyError!=null?"device key check | "+keyError.Reason:"startup error: "+error.GetType().Name;
+                        Stop();message.Text=error.Message;Notify();
+                    }
                 }
             }
             finally{if(context!=null)context.Clear();else if(preparation!=null)ClearTokensLater(preparation);if(entered)owner.SetupSlots.Release();}

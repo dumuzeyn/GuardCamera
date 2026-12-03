@@ -17,6 +17,7 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'video-logging.properties') -Des
 $examplesDirectory = Join-Path $buildDirectory 'examples'
 New-Item -ItemType Directory -Path $examplesDirectory -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'examples\recognition_client.py'),(Join-Path $PSScriptRoot 'examples\model_plugin.py') -Destination $examplesDirectory -Force
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'examples\GuardCamera-Control.ps1') -Destination $buildDirectory -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs\recognition.md') -Destination (Join-Path $buildDirectory 'Поток_для_ИИ.md') -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs\account-storage.md') -Destination (Join-Path $buildDirectory 'Сохранение_входа.md') -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs\multiview.md') -Destination (Join-Path $buildDirectory 'Раскладки_камер.md') -Force

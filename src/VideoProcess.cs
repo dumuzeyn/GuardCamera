@@ -17,9 +17,10 @@ namespace VisionDesk {
         static readonly object runtimeFiles=new object();
         readonly SemaphoreSlim writeGate=new SemaphoreSlim(1,1);
         readonly Dictionary<int,TaskCompletionSource<object>> replies=new Dictionary<int,TaskCompletionSource<object>>();
+        readonly TaskCompletionSource<bool> outputDrained=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         int nextId;
-        bool disposed;
-        int failureReported;
+        volatile bool disposed;
+        Exception terminalError;
         readonly CancellationTokenSource tokenLifetime=new CancellationTokenSource();
         internal Func<int,CancellationToken,Task<string[]>> RenewTokens;
         public string LastTokenError {get;private set;}
@@ -54,12 +55,20 @@ namespace VisionDesk {
             // logging configuration while another worker is reading it.
             lock(runtimeFiles){Directory.CreateDirectory(info.WorkingDirectory);string target=Path.Combine(info.WorkingDirectory,"log4cxx.properties");string source=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"log4cxx.properties");if(!File.Exists(target)||File.ReadAllText(target)!=File.ReadAllText(source))File.Copy(source,target,true);}
             process=new Process {StartInfo=info,EnableRaisingEvents=true};
-            process.Exited+=delegate {if(!disposed)UnexpectedExit(ExitError());};
+            process.Exited+=OnProcessExited;
             if(!process.Start())throw new IOException("Не удалось запустить видеодвижок.");
-            process.StandardInput.AutoFlush=true;
             // Vendor diagnostics are not copied to application logs or UI.
             process.ErrorDataReceived+=delegate {};process.BeginErrorReadLine();
             Task.Run((Func<Task>)ReadReplies);
+        }
+        async void OnProcessExited(object sender,EventArgs args) {
+            if(disposed)return;
+            int code;
+            try{code=((Process)sender).ExitCode;}
+            catch(InvalidOperationException){return;}
+            // The process can exit while its final stage and SDK report are still in stdout.
+            await Task.WhenAny(outputDrained.Task,Task.Delay(500)).ConfigureAwait(false);
+            UnexpectedExit(new IOException(ExitDescription(code,LastStage)),code);
         }
         async Task ReadReplies() {
             try {
@@ -80,21 +89,42 @@ namespace VisionDesk {
                     string error=Json.Text(response,"error");
                     if(error.Length>0)completion.TrySetException(Json.Text(response,"errorKind")=="sdk"?new VideoException(Json.Text(response,"operation"),Json.Int(response,"sdkCode"),Json.Int(response,"result")):(Exception)new InvalidOperationException(error));else completion.TrySetResult(response);
                 }
-                // EOF and Process.Exited race. Briefly allow the OS exit event
-                // to supply its numeric crash code instead of hiding it behind
-                // a generic closed-pipe message.
-                await Task.Delay(50).ConfigureAwait(false);
-                UnexpectedExit(ExitError());
-            }catch(Exception){UnexpectedExit(new IOException("Потеряна связь с видеодвижком."));}
+            }catch(Exception){/* A failed output stream follows the same path as EOF. */}
+            finally{outputDrained.TrySetResult(true);}
+            if(disposed)return;
+            // EOF can also happen while the process is still running. Give an
+            // exiting process time to publish its code before reporting a pipe failure.
+            try{if(process.WaitForExit(250))return;}
+            catch(InvalidOperationException){if(disposed)return;}
+            UnexpectedExit(new IOException("Потеряна связь с видеодвижком."));
         }
-        IOException ExitError(){try{if(process!=null&&process.HasExited)LastExitCode=process.ExitCode;}catch(InvalidOperationException){}return new IOException("Видеодвижок завершился на этапе «"+LastStage+"»."+(LastExitCode.HasValue?" Код процесса: "+LastExitCode.Value.ToString("X8")+".":"")+" Аккаунт остаётся подключён.");}
-        void UnexpectedExit(Exception error){if(disposed)return;FailAll(error);if(Interlocked.Exchange(ref failureReported,1)==0){var h=Failed;if(h!=null)h(error);}}
-        void FailAll(Exception error) {lock(gate){foreach(var reply in replies.Values)reply.TrySetException(error);replies.Clear();}}
+        internal static string ExitDescription(int? code,string stage){
+            if(unchecked((uint)code.GetValueOrDefault())==0xC0000417)
+                return "Видеокомпонент аварийно завершился на этапе «"+stage+"» (C0000417). Нажмите «Копировать код» для диагностики.";
+            return "Видеодвижок завершился на этапе «"+stage+"»."+(code.HasValue?" Код процесса: "+code.Value.ToString("X8")+".":"")+" Аккаунт остаётся подключён.";
+        }
+        void UnexpectedExit(Exception error,int? code=null){
+            lock(gate){
+                if(disposed||terminalError!=null)return;
+                terminalError=error;
+                LastExitCode=code;
+                FailReplies(error);
+            }
+            var handler=Failed;if(handler!=null)handler(error);
+        }
+        void FailReplies(Exception error) {foreach(var reply in replies.Values)reply.TrySetException(error);replies.Clear();}
         void QueueTokens(object request){Task.Run(()=>RefreshTokens(request));}
         async Task WritePacket(object packet,CancellationToken cancel) {
-            string line=Encode(packet);
-            await writeGate.WaitAsync(cancel).ConfigureAwait(false);
-            try {cancel.ThrowIfCancellationRequested();await process.StandardInput.WriteLineAsync(line).ConfigureAwait(false);}finally{writeGate.Release();}
+            byte[] bytes=Encoding.UTF8.GetBytes(Encode(packet)+"\n");
+            try{
+                await writeGate.WaitAsync(cancel).ConfigureAwait(false);
+                try{
+                    cancel.ThrowIfCancellationRequested();
+                    var input=process.StandardInput.BaseStream;
+                    await input.WriteAsync(bytes,0,bytes.Length,cancel).ConfigureAwait(false);
+                    await input.FlushAsync(cancel).ConfigureAwait(false);
+                }finally{writeGate.Release();}
+            }finally{Array.Clear(bytes,0,bytes.Length);}
         }
         async Task RefreshTokens(object request) {
             string[] values=null;
@@ -119,18 +149,35 @@ namespace VisionDesk {
         async Task<object> Request(string op,IDictionary<string,object> args,CancellationToken cancel,int timeoutMs=12000) {
             EnsureStarted();int id=Interlocked.Increment(ref nextId);
             var completion=new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
-            lock(gate){replies.Add(id,completion);}
+            lock(gate){
+                if(disposed)throw new ObjectDisposedException("VideoProcess");
+                if(terminalError!=null)throw terminalError;
+                replies.Add(id,completion);
+            }
             try {
-                await WritePacket(new {id=id,op=op,args=args},cancel).ConfigureAwait(false);
+                IOException writeError=null;
+                try{await WritePacket(new {id=id,op=op,args=args},cancel).ConfigureAwait(false);}
+                catch(IOException error){writeError=error;}
+                if(writeError!=null){
+                    // Prefer the worker's exit status when stdin closes while a command is sent.
+                    var finished=await Task.WhenAny(completion.Task,Task.Delay(650,cancel)).ConfigureAwait(false);
+                    cancel.ThrowIfCancellationRequested();
+                    if(finished==completion.Task)return await completion.Task.ConfigureAwait(false);
+                    throw writeError;
+                }
                 Task timeout=Task.Delay(testDeadline>0?Math.Min(timeoutMs,testDeadline):timeoutMs,cancel);
                 if(await Task.WhenAny(completion.Task,timeout).ConfigureAwait(false)!=completion.Task){Dispose();cancel.ThrowIfCancellationRequested();throw new TimeoutException("Видеодвижок остановлен по таймауту на этапе «"+LastStage+"». Основное окно продолжает работать.");}
                 return await completion.Task.ConfigureAwait(false);
             }finally{lock(gate){replies.Remove(id);}}
         }
         public Task Probe(string directory,string host,CancellationToken cancel) {return Request("probe",new Dictionary<string,object>{{"directory",directory},{"host",host}},cancel);}
-        public Task Start(string directory,StreamContext context,IntPtr window,Camera camera,string key,DateTime? from,DateTime? until,CancellationToken cancel) {
+        public Task Start(string directory,StreamContext context,IntPtr window,Camera camera,string key,DateTime? from,DateTime? until,CancellationToken cancel,string clipPath=null,string encoder=null) {
             return Request("start",new Dictionary<string,object>{{"directory",directory},{"feature",context.FeatureCode},{"tokens",context.Tokens},{"window",window.ToInt64().ToString()},
-                {"device",Encode(context.DeviceParameters(camera,key))},{"server",Encode(context.ServerParameters())},{"from",from.HasValue?from.Value.ToString("s"):""},{"until",until.HasValue?until.Value.ToString("s"):""}},cancel,18000);
+                {"device",Encode(context.DeviceParameters(camera,key))},{"server",Encode(context.ServerParameters())},
+                {"from",ArchiveRange.WorkerTime(from)},{"until",ArchiveRange.WorkerTime(until)},{"clip",clipPath??""},{"encoder",encoder??""}},cancel,18000);
+        }
+        internal Task FinishClip(CancellationToken cancel){
+            return Request("finish-clip",null,cancel,23000);
         }
         public Task Sound(bool enabled,CancellationToken cancel){return Request("sound",new Dictionary<string,object>{{"enabled",enabled}},cancel);}
         public Task Capture(string path,CancellationToken cancel){return Request("capture",new Dictionary<string,object>{{"path",path}},cancel);}
@@ -139,7 +186,7 @@ namespace VisionDesk {
         public void Dispose() {
             if(disposed)return;disposed=true;
             tokenLifetime.Cancel();
-            FailAll(new OperationCanceledException("Видеодвижок остановлен."));
+            lock(gate){FailReplies(new OperationCanceledException("Видеодвижок остановлен."));}
             var p=process;
             if(p!=null) {
                 try{p.StandardInput.Close();}catch{}
@@ -159,6 +206,7 @@ namespace VisionDesk {
             Console.SetOut(new StreamWriter(Console.OpenStandardOutput(),new UTF8Encoding(false)){AutoFlush=true});
             NativeStream sdk=null;
             FramePublisher publisher=null;
+            ArchiveClipWriter clip=null;
             string loadedDirectory=null;
             long lastPulse=0;
             using(var input=new VideoWorkerInput(Console.In,Send))try {
@@ -175,7 +223,14 @@ namespace VisionDesk {
                                     sdk.Message+=delegate(uint type,uint code){if(type==3)try{input.Commands.Add(new Dictionary<string,object>{{"op","attach-display"}});}catch(InvalidOperationException){}Send(new {kind="event",type=type,code=code});};
                                     sdk.PictureSize=delegate(int width,int height){Send(new {kind="picture-size",width=width,height=height});};
                                     sdk.FirstFrame=delegate{Send(new {kind="first-frame"});};
-                                    sdk.Frame=delegate(IntPtr data,int size,int width,int height,int type){long now=Stopwatch.GetTimestamp(),previousPulse=Interlocked.Read(ref lastPulse);if(now-previousPulse>=Stopwatch.Frequency&&Interlocked.CompareExchange(ref lastPulse,now,previousPulse)==previousPulse)Send(new{kind="frame-pulse"});var output=Volatile.Read(ref publisher);if(output!=null)output.Offer(data,size,width,height,type);};
+                                    sdk.Frame=delegate(IntPtr data,int size,int width,int height,int type){
+                                        long now=Stopwatch.GetTimestamp(),previousPulse=Interlocked.Read(ref lastPulse);
+                                        if(now-previousPulse>=Stopwatch.Frequency&&Interlocked.CompareExchange(ref lastPulse,now,previousPulse)==previousPulse)Send(new{kind="frame-pulse"});
+                                        var output=Volatile.Read(ref publisher);
+                                        if(output!=null)output.Offer(data,size,width,height,type);
+                                        var recording=Volatile.Read(ref clip);
+                                        if(recording!=null)recording.Offer(data,size,width,height,type);
+                                    };
                                     sdk.RenewTokens=input.RequestTokens;
                                     sdk.Initialize(directory,values);loadedDirectory=directory;
                                 }else sdk.SetTokens(values);
@@ -183,15 +238,33 @@ namespace VisionDesk {
                                 if(op=="probe")sdk.Probe();
                                 else {
                                     long handle;if(!Int64.TryParse(Json.Text(a,"window"),out handle)||handle==0)throw new ArgumentException("Не задано окно видео.");
-                                    DateTime start,end;bool archive=DateTime.TryParse(Json.Text(a,"from"),out start);DateTime.TryParse(Json.Text(a,"until"),out end);
-                                    sdk.Start(new IntPtr(handle),Json.Text(a,"feature"),Json.Text(a,"device"),Json.Text(a,"server"),archive?(DateTime?)start:null,archive?(DateTime?)end:null);
+                                    var range=ArchiveRange.ParseWorker(Json.Text(a,"from"),Json.Text(a,"until"));
+                                    string clipPath=Json.Text(a,"clip");
+                                    if(clipPath.Length>0&&range==null)throw new ArgumentException("Сначала укажите интервал архива.");
+                                    var previousClip=Interlocked.Exchange(ref clip,clipPath.Length==0?null:new ArchiveClipWriter(Json.Text(a,"encoder"),clipPath));
+                                    if(previousClip!=null)previousClip.Dispose();
+                                    sdk.Start(new IntPtr(handle),Json.Text(a,"feature"),Json.Text(a,"device"),Json.Text(a,"server"),
+                                        range==null?(DateTime?)null:range.From,range==null?(DateTime?)null:range.Until);
                                 }break;
-                            case "attach-display":try{if(sdk!=null)sdk.AttachDisplay();}catch(VideoException error){Send(new {kind="frame-error",code=error.SdkCode});}continue;
+                            case "attach-display":
+                                try{
+                                    if(sdk!=null){
+                                        Send(new{kind="stage",name="Подключение вывода кадров"});
+                                        sdk.AttachDisplay();
+                                    }
+                                }catch(VideoException error){Send(new {kind="frame-error",code=error.SdkCode});}
+                                continue;
                             case "frames":
                                 var previous=Interlocked.Exchange(ref publisher,null);if(previous!=null)previous.Dispose();
                                 if(Json.Text(a,"enabled")=="True") {if(sdk==null)throw new InvalidOperationException("Сначала запустите видео.");sdk.AttachDisplay();var next=new FramePublisher();next.Failed=delegate(string error){Send(new {kind="frame-error",message=error});};Volatile.Write(ref publisher,next);}
                                 Send(new {id=id,url=publisher==null?"":publisher.Url});continue;
                             case "sound":if(sdk!=null)sdk.Sound(Json.Text(a,"enabled")=="True");break;
+                            case "finish-clip":
+                                using(var recording=Interlocked.Exchange(ref clip,null)){
+                                    if(recording==null)throw new InvalidOperationException("Сохранение архива не запущено.");
+                                    recording.Finish();
+                                }
+                                break;
                             case "capture":if(sdk==null)throw new InvalidOperationException("Видео не запущено.");sdk.Capture(Json.Text(a,"path"));break;
                             case "ptz":if(sdk!=null)sdk.Ptz(Json.Text(a,"serial"),Json.Int(a,"channel"),Json.Int(a,"command"),Json.Text(a,"start")=="True");break;
                             default:throw new InvalidOperationException("Неизвестная команда видеодвижка.");
@@ -200,7 +273,7 @@ namespace VisionDesk {
                     }catch(VideoException e){Send(new {id=id,errorKind="sdk",error="SDK error",operation=e.Operation,sdkCode=e.SdkCode,result=e.Result});}
                     catch(Exception e){Send(new {id=id,error=e is DllNotFoundException?"Не найдена зависимость видеобиблиотеки. Нужна полная установка компонента.":e.Message});}
                 }
-            }finally{input.Dispose();if(publisher!=null)publisher.Dispose();if(sdk!=null)sdk.Dispose();}
+            }finally{input.Dispose();if(clip!=null)clip.Dispose();if(publisher!=null)publisher.Dispose();if(sdk!=null)sdk.Dispose();}
         }
     }
 }

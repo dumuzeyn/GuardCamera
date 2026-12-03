@@ -153,13 +153,26 @@ namespace VisionDesk {
             streamQuality.Items.AddRange(new object[]{"Дополнительный (SD)","Основной (HD)"});
             streamQuality.SelectedIndex=1;
             streamQuality.SelectedIndexChanged+=delegate{
-                if(syncingBrowser)return;
+                if(syncingBrowser||activeArchive!=null)return;
                 if(IsWallMode)wall.Active.Assign(selected,SelectedStream());
                 else StopVideo();
                 ScheduleAutoPlay();
             };
-            var archive=new FlowLayoutPanel {Dock=DockStyle.Fill};from.Format=DateTimePickerFormat.Custom;until.Format=DateTimePickerFormat.Custom;from.CustomFormat=until.CustomFormat="dd.MM.yyyy HH:mm";from.Width=until.Width=165;from.Value=DateTime.Now.AddHours(-1);
-            replay=Button("Архив",async delegate {await StartVideo(true);},false,100);archive.Controls.AddRange(new Control[]{from,until,replay});body.Controls.Add(archive,0,2);
+            var archive=new FlowLayoutPanel {Dock=DockStyle.Fill};
+            from.Format=until.Format=DateTimePickerFormat.Custom;
+            from.CustomFormat=until.CustomFormat="dd.MM.yyyy HH:mm:ss";
+            from.Width=until.Width=181;
+            from.AccessibleName="Начало архива";
+            until.AccessibleName="Конец архива";
+            var now=DateTime.Now;
+            until.Value=now;
+            from.Value=now.AddMinutes(-3);
+            replay=Button("Смотреть",async delegate{await BeginArchive(false);},true,105);
+            replayWall=Button("Смотреть сетку",async delegate{await BeginArchive(true);},false,123);
+            exportArchive=Button("Скачать видео",async delegate{await ExportArchive();},false,124);
+            cancelArchiveExport=Button("Отмена",delegate{if(archiveExportCancellation!=null)archiveExportCancellation.Cancel();},false,75);
+            archive.Controls.AddRange(new Control[]{from,until,replay,replayWall,exportArchive,cancelArchiveExport});
+            body.Controls.Add(BuildArchivePanel(archive),0,2);
             video.Dock=DockStyle.Fill;video.BackColor=Color.FromArgb(24,32,38);video.Margin=new Padding(0,8,0,8);body.Controls.Add(video,0,3);
             videoSurface.BackColor=Color.Black;video.Controls.Add(videoSurface);video.SizeChanged+=delegate{LayoutVideo();};video.Scroll+=delegate{videoSurface.Invalidate();};
             placeholder.Text="Выберите камеру\n\nСписок появится после входа в аккаунт.";placeholder.ForeColor=Color.FromArgb(177,190,199);placeholder.TextAlign=ContentAlignment.MiddleCenter;placeholder.Dock=DockStyle.Fill;placeholder.Font=new Font("Segoe UI",15);video.Controls.Add(placeholder);
@@ -191,7 +204,12 @@ namespace VisionDesk {
             tabs.SelectedIndex=1;
             KeyPreview=true;KeyDown+=delegate(object s,KeyEventArgs e){if(e.KeyCode==Keys.Escape&&fullScreen) ToggleFullScreen();};
             videoTimeout.Tick+=delegate {CheckSingleHealth();};
-            autoPlayDelay.Tick+=async delegate {if(busy)return;autoPlayDelay.Stop();if(!closing&&autoPlay.Checked&&selected!=null&&cloud.IsLoggedIn)await StartVideo(false);};
+            autoPlayDelay.Tick+=async delegate {
+                if(busy)return;
+                autoPlayDelay.Stop();
+                if(!closing&&(autoPlay.Checked||activeArchive!=null)&&selected!=null&&cloud.IsLoggedIn)
+                    await StartVideo(activeArchive!=null);
+            };
             retryDelay.Tick+=async delegate {if(busy)return;retryDelay.Stop();if(playbackRetry.Take(selected,SelectedStream(),cloud.IsLoggedIn&&!closing)){starting=false;syncingBrowser=true;streamQuality.SelectedIndex=playbackRetry.TargetStream==CameraStream.Main?1:0;syncingBrowser=false;UpdateControls();await StartVideo(false,true);}else StopVideo();};
             FormClosing+=OnClientClosing;
             InitializeBrowser(cameraLayout,devicesHeader,split,body);InitializeWorkspace(shell,nav,split);
@@ -261,11 +279,13 @@ namespace VisionDesk {
             if(IsWallMode)return;
             if(playing||starting)return;
             placeholder.Visible=true;
-            placeholder.Text=!cloud.IsLoggedIn?"Войдите в аккаунт Guarding Vision.":selected==null?"Выберите камеру в списке.":"Камера выбрана: "+selected.Name+"\n\nКод шифрования можно сохранить в разделе «Устройства».\nДля ручного запуска используйте «Запуск».";
+            placeholder.Text=!cloud.IsLoggedIn?"Войдите в аккаунт Guarding Vision.":selected==null?"Выберите камеру в списке.":
+                activeArchive!=null?"Архив "+activeArchive.Caption+"\n\nНажмите «Смотреть» для повторного просмотра.":
+                "Камера выбрана: "+selected.Name+"\n\nКод шифрования можно сохранить в разделе «Устройства».\nДля ручного запуска используйте «Запуск».";
         }
         void ScheduleAutoPlay(){
             autoPlayDelay.Stop();
-            if(!autoPlay.Checked||selected==null||!cloud.IsLoggedIn||closing)return;
+            if((!autoPlay.Checked&&activeArchive==null)||selected==null||!cloud.IsLoggedIn||closing)return;
             try {
                 if(StreamContext.IsEncrypted(selected)&&GetDeviceKey(selected.Serial).Length==0)return;
                 autoPlayDelay.Start();
@@ -276,22 +296,52 @@ namespace VisionDesk {
         }
         CameraStream SelectedStream(){return streamQuality.SelectedIndex==1?CameraStream.Main:CameraStream.Sub;}
         async Task StartVideo(bool archive,bool retry=false) {
-            if(IsWallMode){wall.Active.Assign(selected,SelectedStream());await StartWallTile(wall.Active,archive);return;}
+            var range=archive?activeArchive:null;
+            if(!archive&&!retry)ClearArchiveMode();
+            if(archive&&range==null)return;
+            if(IsWallMode){
+                wall.Active.Assign(selected,range==null?SelectedStream():CameraStream.Main);
+                await StartWallTile(wall.Active,range);
+                return;
+            }
             await Run(async delegate {
                 if(selected==null)throw new InvalidOperationException("Выберите камеру в списке.");
-                Camera camera=selected;camera.StreamType=SelectedStream();string key=GetDeviceKey(camera.Serial);
-                StreamContext.ValidateKey(camera,key);
-                if(archive&&until.Value<=from.Value)throw new ArgumentException("Конец архива должен быть позже начала.");
+                Camera entry=selected;
+                Camera camera=entry.ForStream(range==null?SelectedStream():CameraStream.Main);
+                string key=GetDeviceKey(camera.Serial);
                 if(String.IsNullOrWhiteSpace(sdkPath.Text)){placeholder.Text="Не найден видеокомпонент.\nОткройте «Настройки» и подключите полную установку SDK.";throw new InvalidOperationException("Видеокомпонент не найден. Откройте «Настройки» → «Видеоадаптер».");}
                 StopVideo(retry);if(!retry)playbackRetry.Begin(archive);var engine=new VideoProcess();engine.RenewTokens=cloud.PlayTokens;sdk=engine;var startCancellation=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);videoCancellation=startCancellation;engine.Stage+=delegate(string stage){if(sdk==engine)SetStatus(stage+"…");};engine.Message+=delegate(uint type,uint code){NativeMessage(engine,type,code,camera.StreamType);};
                 engine.PictureSize+=delegate(int width,int height){if(IsDisposed||closing)return;try{BeginInvoke(new Action(delegate{if(sdk!=engine)return;sourceSize=new Size(width,height);LayoutVideo();}));}catch(InvalidOperationException){}};
                 engine.FirstFrame+=delegate{FirstVideoFrame(engine);};
                 engine.FrameError+=delegate(string error){if(sdk==engine)SetStatus(error);};
-                starting=true;singleStarted=Stopwatch.GetTimestamp();placeholder.Visible=true;placeholder.Text="Подключение к видеопотоку…\nМожно остановить запуск кнопкой «Стоп».";UpdateControls();videoTimeout.Start();SetStatus("Запуск видеопотока в отдельном процессе…");
+                starting=true;placeholder.Visible=true;placeholder.Text="Подключение к видеопотоку…\nМожно остановить запуск кнопкой «Стоп».";UpdateControls();SetStatus("Запуск видеопотока в отдельном процессе…");
                 engine.Failed+=delegate(Exception error){if(IsDisposed||closing)return;try{BeginInvoke(new Action(delegate{if(sdk!=engine)return;diagnostic=AppInfo.DisplayName+" | "+DateTime.UtcNow.ToString("u")+" | video worker exited | stage: "+engine.LastStage+" | exit: "+(engine.LastExitCode.HasValue?engine.LastExitCode.Value.ToString("X8"):"pending")+" | report: "+engine.LastNativeReport;RecoverSingle(engine,0,error.Message,camera.StreamType);}));}catch(InvalidOperationException){}};
                 StreamContext context=null;Task<StreamContext> preparation=null;
-                try {SetStatus("Подготовка подключения…");var warmup=engine.Probe(sdkPath.Text,cloud.Host,startCancellation.Token);preparation=cloud.PrepareStream(camera,startCancellation.Token);await Task.WhenAll(warmup,preparation);context=preparation.Result;startCancellation.Token.ThrowIfCancellationRequested();if(sdk!=engine||selected!=camera)return;LayoutVideo();await engine.Start(sdkPath.Text,context,videoSurface.Handle,camera,key,archive?(DateTime?)from.Value:null,archive?(DateTime?)until.Value:null,startCancellation.Token);}
-                catch(Exception e) {if(startCancellation.IsCancellationRequested||sdk!=engine)return;var failure=e as VideoException;diagnostic=AppInfo.DisplayName+" | "+DateTime.UtcNow.ToString("u")+" | video | stage: "+engine.LastStage+" | "+(failure!=null?failure.Diagnostic:"exception: "+e.GetType().Name)+" | token renewal: "+(engine.LastTokenError??"none");if(failure!=null||e is TimeoutException||e is OperationCanceledException||e is System.Net.Http.HttpRequestException||e is IOException){RecoverSingle(engine,failure==null?0:(uint)failure.SdkCode,e.Message,camera.StreamType);return;}StopVideo();placeholder.Text=e.Message;throw;}
+                try {
+                    key=await ResolvePlaybackKey(entry,key,startCancellation.Token);
+                    if(sdk!=engine||selected!=entry)return;
+                    camera.Status=entry.Status;
+                    singleStarted=Stopwatch.GetTimestamp();videoTimeout.Start();
+                    SetStatus(range==null?"Подготовка подключения…":"Архив "+range.Caption+" · подключение…");
+                    var warmup=engine.Probe(sdkPath.Text,cloud.Host,startCancellation.Token);
+                    preparation=cloud.PrepareStream(camera,startCancellation.Token);
+                    await Task.WhenAll(warmup,preparation);context=preparation.Result;
+                    startCancellation.Token.ThrowIfCancellationRequested();if(sdk!=engine||selected!=entry)return;
+                    LayoutVideo();await engine.Start(sdkPath.Text,context,videoSurface.Handle,camera,key,range==null?(DateTime?)null:range.From,range==null?(DateTime?)null:range.Until,startCancellation.Token);
+                }
+                catch(Exception e) {
+                    if(startCancellation.IsCancellationRequested||sdk!=engine)return;
+                    var failure=e as VideoException;
+                    diagnostic=AppInfo.DisplayName+" | "+DateTime.UtcNow.ToString("u")+" | "+(archive?"archive":"video")+
+                        " | stage: "+engine.LastStage+" | "+(failure!=null?failure.Diagnostic:"exception: "+e.GetType().Name)+
+                        (engine.LastExitCode.HasValue?" | exit: "+engine.LastExitCode.Value.ToString("X8"):"")+
+                        " | token renewal: "+(engine.LastTokenError??"none");
+                    if(failure!=null||e is TimeoutException||e is OperationCanceledException||e is System.Net.Http.HttpRequestException||e is IOException){
+                        RecoverSingle(engine,failure==null?0:(uint)failure.SdkCode,e.Message,camera.StreamType);
+                        return;
+                    }
+                    StopVideo();placeholder.Text=e.Message;throw;
+                }
                 finally {if(context!=null)context.Clear();else if(preparation!=null&&preparation.Status==TaskStatus.RanToCompletion)preparation.Result.Clear();if(videoCancellation==startCancellation)videoCancellation=null;startCancellation.Dispose();}
             });
         }
@@ -303,7 +353,7 @@ namespace VisionDesk {
                     diagnostic=AppInfo.DisplayName+" | "+DateTime.UtcNow.ToString("u")+" | video SDK | type: "+type+" | code: "+code+" | stream: "+(int)streamType+" | attempt: "+playbackRetry.Attempt+" | token renewal: "+(engine.LastTokenError??"none");
                     RecoverSingle(engine,code,VideoException.Describe((int)code)+"\nКод SDK: "+code,streamType);
                 }
-                else if(type==5){StopVideo();SetStatus("Архив завершён.");}UpdateControls();
+                else if(type==5){StopVideo();placeholder.Text="Архив завершён.";SetStatus(placeholder.Text);}UpdateControls();
             }));}catch(InvalidOperationException){}
         }
         void FirstVideoFrame(VideoProcess engine) {
@@ -311,7 +361,7 @@ namespace VisionDesk {
                 if(sdk!=engine||playing)return;
                 singleHealthy=Stopwatch.GetTimestamp();videoTimeout.Start();starting=false;playing=true;placeholder.Visible=false;
                 diagnostic=AppInfo.DisplayName+" | "+DateTime.UtcNow.ToString("u")+" | first frame received | attempt: "+playbackRetry.Attempt;
-                QueueRememberView();SetStatus(playbackRetry.Attempt>1?"Видеопоток восстановлен.":"Видеопоток запущен.");UpdateControls();
+                QueueRememberView();SetStatus(activeArchive!=null?"Архив "+activeArchive.Caption:playbackRetry.Attempt>1?"Видеопоток восстановлен.":"Видеопоток запущен.");UpdateControls();
             }));}catch(InvalidOperationException){}
         }
         void RecoverSingle(VideoProcess engine,uint code,string text,CameraStream stream) {
@@ -368,6 +418,8 @@ namespace VisionDesk {
         }
         void ClearAccountView(string message){
             StopAllVideo();
+            ClearArchiveMode();
+            if(archiveExportCancellation!=null)archiveExportCancellation.Cancel();
             cloud.ClearSession();
             password.Clear();
             imageCode.Clear();
@@ -390,6 +442,7 @@ namespace VisionDesk {
         async Task Logout() {
             await Run(async delegate {
                 StopAllVideo();
+                if(archiveExportCancellation!=null)archiveExportCancellation.Cancel();
                 try{await cloud.Logout(lifetime.Token);}
                 finally{ClearAccountView("Вы вышли из аккаунта.");SetStatus("Облачная сессия удалена из памяти клиента.");}
             });
@@ -406,17 +459,25 @@ namespace VisionDesk {
             profileState.Text="Вы вошли в аккаунт: "+cloud.UserName+"\n\nДля смены аккаунта нажмите «Выйти». Ввод пароля сейчас не требуется.";
             refresh.Enabled=!busy&&cloud.IsLoggedIn;play.Enabled=replay.Enabled=!busy&&!CurrentStarting&&cloud.IsLoggedIn&&selected!=null;stop.Enabled=CurrentStarting||CurrentPlaying;sound.Enabled=screenshot.Enabled=!busy&&CurrentPlaying;
             streamQuality.Enabled=!busy&&!CurrentStarting;
+            UpdateArchiveControls();
             rememberAccount.Enabled=!busy;autoLogin.Enabled=!busy&&rememberAccount.Checked;forgetAccount.Enabled=!busy;
             country.Enabled=account.Enabled=password.Enabled=!busy&&!cloud.IsLoggedIn;cameras.Enabled=cloud.IsLoggedIn&&!closing;requestCode.Enabled=!busy&&!String.IsNullOrEmpty(bizType);deviceLogin.Visible=!cloud.IsLoggedIn;UpdateBrowseControls();
         }
         async void OnClientClosing(object sender,FormClosingEventArgs e) {
-            if(closing)return;e.Cancel=true;closing=true;StopAllVideo();lifetime.Cancel();
-            try {try{await pending;}catch{}StopAllVideo();if(sdk!=null){sdk.Dispose();sdk=null;}using(var timeout=new CancellationTokenSource(4000)){await cloud.Logout(timeout.Token);}}
+            if(closing)return;e.Cancel=true;closing=true;if(localControl!=null)localControl.Dispose();StopAllVideo();lifetime.Cancel();
+            try {try{await Task.WhenAll(pending,exportPending);}catch{}StopAllVideo();if(sdk!=null){sdk.Dispose();sdk=null;}using(var timeout=new CancellationTokenSource(4000)){await cloud.Logout(timeout.Token);}}
             catch {cloud.ClearSession();}
             finally {cloud.Dispose();password.Clear();if(captchaImage.Image!=null)captchaImage.Image.Dispose();lifetime.Dispose();videoTimeout.Dispose();autoPlayDelay.Dispose();retryDelay.Dispose();historyDelay.Dispose();workspaceHints.Dispose();Close();}
         }
     }
     public static class Program {
-        [STAThread] public static void Main(string[] args) {if(args.Length==1&&args[0]=="--video-worker"){VideoWorker.Run();return;}Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);Application.Run(new MainForm());}
+        [STAThread] public static void Main(string[] args) {
+            if(args.Length==1&&args[0]=="--video-worker"){VideoWorker.Run();return;}
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            var form=new MainForm();
+            if(args.Length==1&&args[0]=="--local-control")form.Shown+=delegate{form.EnableLocalControl();};
+            Application.Run(form);
+        }
     }
 }

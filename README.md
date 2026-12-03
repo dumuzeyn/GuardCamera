@@ -14,6 +14,7 @@ GuardCamera — бесплатный любительский проект с о
 - Выбор HD или SD, полноэкранный режим, снимки и восстановление потока после некоторых сбоев.
 - Общий код шифрования и отдельный код для каждого регистратора. Отдельный код можно задать правой кнопкой мыши по названию устройства.
 - Запоминание учётных данных по выбору пользователя. Данные хранятся локально в зашифрованном виде. [Как хранится вход](docs/account-storage.md)
+- Выбор времени архива по дневной шкале. Проверка состояния плеера и запуск отдельного канала локальной командой. [Локальное управление](docs/local-control.md)
 
 ## Установка
 
@@ -21,7 +22,7 @@ GuardCamera — бесплатный любительский проект с о
 2. Откройте GuardCamera, выберите регион своего аккаунта и войдите. Используйте камеры, к которым у вас есть право доступа.
 3. Для воспроизведения требуется совместимый видеокомпонент, установленный отдельно. Если приложение его не нашло, путь можно указать в «Настройках». Используйте компоненты только в пределах предоставленных вам прав.
 
-Требуется Windows с .NET Framework 4.8. Совместимость зависит от модели регистратора, региона, настроек и версии стороннего компонента. Архив и звук поддерживаются экспериментально. Установщик пока без цифровой подписи. [Релизы](https://github.com/dumuzeyn/GuardCamera/releases) · [Раскладки камер](docs/multiview.md)
+Требуется Windows с .NET Framework 4.8. Совместимость зависит от модели регистратора, региона, настроек и версии стороннего компонента. Архив и звук поддерживаются экспериментально. Когда видеокомпонент воспроизводит архив, его кадры можно сохранить в MP4 без звука через FFmpeg. Установщик пока без цифровой подписи. [Релизы](https://github.com/dumuzeyn/GuardCamera/releases) · [Раскладки и архив](docs/multiview.md)
 
 ## Независимость проекта и лицензия
 
@@ -61,6 +62,7 @@ GuardCamera is a free, open-source hobby project. It provides a Windows interfac
 - Switch between HD and SD, view full-screen video, save snapshots, and recover playback after certain interruptions.
 - Set a shared encryption code or a separate code for each recorder. Right-click a recorder's name to set its own code.
 - Opt in to remembering credentials. Saved credentials are encrypted and stored locally. [Credential storage](docs/account-storage.md)
+- Check playback status and start a selected channel with local PowerShell commands. [Local control](docs/local-control.md)
 
 ### Installation
 
@@ -68,7 +70,7 @@ GuardCamera is a free, open-source hobby project. It provides a Windows interfac
 2. Open GuardCamera, choose your account region, and sign in. Use cameras you are authorized to access.
 3. Video playback requires a separately installed compatible video component. If it is not detected, select its location in Settings. Use components only under a license or other authorization that permits your use.
 
-Requires Windows with .NET Framework 4.8. Compatibility depends on the recorder, region, settings, and third-party component version. Playback of recordings and audio support are experimental. The installer is currently unsigned. [Releases](https://github.com/dumuzeyn/GuardCamera/releases) · [Camera layouts](docs/multiview.md)
+Requires Windows with .NET Framework 4.8. Compatibility depends on the recorder, region, settings, and third-party component version. Archive playback and audio support are experimental. When the video component plays an archive, FFmpeg can save its frames to MP4 without audio. The installer is currently unsigned. [Releases](https://github.com/dumuzeyn/GuardCamera/releases) · [Camera layouts and archives](docs/multiview.md)
 
 ### Independence and licensing
 

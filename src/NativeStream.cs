@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -141,8 +142,13 @@ namespace VisionDesk {
             hasFrame=false;pictureWidth=pictureHeight=0;
             device=PrepareDeviceMetadata(device);
             Progress("Создание сессии NetStream");session=alloc();if(session<0)throw new VideoException("ns-allocate",lastError(),session);
-            Progress("Запрос потока с токеном просмотра");
-            Check("play",play(session,window,feature,from.HasValue?1:0,device,server,from.HasValue?from.Value.ToString("yyyy-MM-dd HH:mm:ss"):null,until.HasValue?until.Value.ToString("yyyy-MM-dd HH:mm:ss"):null,-1));
+            bool archive=from.HasValue;
+            Progress(archive?"Запрос архива":"Запрос потока с токеном просмотра");
+            int result=play(session,window,feature,archive?1:0,device,server,ArchiveRange.NativeTime(from),ArchiveRange.NativeTime(until),-1);
+            if(archive)Progress(result==0
+                ?"Ожидание кадров архива (NS_Play_V17 вернул 0)"
+                :"Чтение ошибки архива (NS_Play_V17 вернул "+result.ToString(CultureInfo.InvariantCulture)+")");
+            Check(archive?"archive":"play",result);
         }
         public void Sound(bool enabled){Check("sound",enabled?soundOn(session):soundOff(session));}
         public void Capture(string path){Check("capture",capture(session,path));}
